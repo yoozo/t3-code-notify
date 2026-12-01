@@ -89,7 +89,7 @@ npm uninstall --global t3-code-notify
 
 ## 本地验证
 
-开发时在仓库根目录运行 `npm ci`。首次使用先运行 `npm run configure` 完成配置，然后运行 `npm run dev` 启动前台监听。两个命令都会先编译当前源码。按 Ctrl+C 停止；修改源码后重新运行即可。
+开发时在仓库根目录运行 `npm ci`。首次使用先运行 `npm run configure` 完成配置，然后运行 `npm run dev` 启动前台监听。两个开发命令通过 tsx 直接执行 TypeScript 源码，无需先运行 build。按 Ctrl+C 停止；修改源码后重新运行即可。
 
 在开发仓库运行 `npm ci` 后，照常用 `git add` 选择要提交的改动。提交时，Lefthook 调用 Biome 整理暂存的源码、测试、JSON、Markdown 和 YAML，并将格式化结果放进本次提交。同一文件中尚未暂存的修改会保留在工作区。格式化失败时提交会停下，修正并重新暂存后即可再提交。如果 npm 跳过了安装脚本，在仓库根目录运行一次 `npm exec -- lefthook install`。
 

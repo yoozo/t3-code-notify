@@ -25,14 +25,15 @@
     "@types/proper-lockfile": "^4.1.4",
     "@types/write-file-atomic": "^4.0.3",
     "lefthook": "^2.2.4",
+    "tsx": "^4.23.15",
     "typescript": "~5.9.3"
   },
   "bin": {
     "t3-code-notify": "dist/main.js"
   },
   "scripts": {
-    "dev": "npm run build && node dist/main.js run",
-    "configure": "npm run build && node dist/main.js configure",
+    "dev": "node --import tsx src/main.ts run",
+    "configure": "node --import tsx src/main.ts configure",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "prepare": "npm run build",
