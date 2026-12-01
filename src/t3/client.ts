@@ -68,7 +68,7 @@ export async function rpc(
       _meta: {
         "io.modelcontextprotocol/protocolVersion": version,
         "io.modelcontextprotocol/clientInfo": {
-          name: "t3-code-notify",
+          name: "t3-reminder",
           version: "0.0.0",
         },
         "io.modelcontextprotocol/clientCapabilities": {

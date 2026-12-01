@@ -1,7 +1,6 @@
 {
-  "name": "t3-code-notify",
-  "version": "0.0.0",
-  "private": true,
+  "name": "@yoozo/t3-reminder",
+  "version": "0.1.0",
   "type": "module",
   "engines": {
     "node": "24.x"
@@ -31,7 +30,7 @@
     "typescript": "~5.9.3"
   },
   "bin": {
-    "t3-code-notify": "dist/main.js"
+    "t3-reminder": "dist/main.js"
   },
   "scripts": {
     "dev": "node --import tsx src/main.ts run",

@@ -8,3 +8,5 @@ dist/
 coverage/
 /.scratch/delayed-reminders/
 /t3-code-notify-*.tgz
+
+/yoozo-t3-reminder-*.tgz

@@ -21,7 +21,7 @@ function requireConfig() {
 
 async function main() {
   process.umask(0o077);
-  const cli = new Command("t3-code-notify")
+  const cli = new Command("t3-reminder")
     .description("T3 延迟提醒")
     .configureOutput({
       outputError: (_message, write) =>
