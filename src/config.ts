@@ -10,10 +10,10 @@ export class CliError extends Error {}
 export const originSchema = z
 	.url()
 	.refine((value) => {
-		const url = new URL(value);
+		const url = URL.parse(value);
+		if (!url) return false;
 		return (
 			["http:", "https:"].includes(url.protocol) &&
-			["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) &&
 			!url.username &&
 			!url.password &&
 			!url.search &&
@@ -24,7 +24,8 @@ export const originSchema = z
 	.transform((value) => new URL(value).origin);
 
 const webhook = z.url().refine((value) => {
-	const url = new URL(value);
+	const url = URL.parse(value);
+	if (!url) return false;
 	return (
 		url.protocol === "https:" &&
 		["hooks.slack.com", "hooks.slack-gov.com"].includes(url.hostname) &&
@@ -42,15 +43,14 @@ const token = z
 	.max(16384)
 	.regex(/^[\x21-\x7e]+$/);
 const seconds = z.int().nonnegative();
-export const inputSchema = z.strictObject({
+export const defaults = { resultDelaySeconds: 300, inputDelaySeconds: 60 };
+export const settingsSchema = z.strictObject({
 	origin: originSchema,
 	slackWebhook: webhook,
-	stateToken: token.optional(),
-	eventsToken: token.optional(),
-	resultDelaySeconds: seconds.default(300),
-	inputDelaySeconds: seconds.default(60),
+	resultDelaySeconds: seconds.default(defaults.resultDelaySeconds),
+	inputDelaySeconds: seconds.default(defaults.inputDelaySeconds),
 });
-export const configSchema = inputSchema
+export const configSchema = settingsSchema
 	.extend({
 		stateToken: token,
 		eventsToken: token,

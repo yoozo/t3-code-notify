@@ -1,29 +1,52 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const entry = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
+function session(subject, token) {
+	return {
+		subject,
+		token,
+		sessionId: subject,
+		scopes: ["orchestration:read"],
+		expiresAt: "2099-01-01T00:00:00Z",
+	};
+}
 const settings = {
 	origin: "http://127.0.0.1:1",
-	stateToken: "PRIVATE-STATE",
-	eventsToken: "PRIVATE-EVENTS",
+	stateSession: session("cli-issued-session", "PRIVATE-STATE"),
+	eventsSession: session("mcp-client", "PRIVATE-EVENTS"),
 	slackWebhook: "https://hooks.slack.com/services/T123/B123/PRIVATE-WEBHOOK",
 };
 
 async function fixture(t) {
 	const dir = await mkdtemp(join(tmpdir(), "notify-test-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
+	const home = join(dir, "host");
+	await mkdir(join(home, "userdata"), { recursive: true });
+	const runtime = join(home, "userdata/server-runtime.json");
 	return async (args, data, env = {}, preload) => {
+		if (data?.origin && URL.canParse(data.origin))
+			await writeFile(
+				runtime,
+				JSON.stringify({ origin: data.origin, pid: process.pid }),
+			);
+		const cwd = await mkdtemp(join(dir, "run-"));
 		const child = spawn(
 			process.execPath,
 			[...(preload ? ["--import", preload] : []), entry, ...args],
 			{
-				cwd: dir,
-				env: { ...process.env, T3_NOTIFY_DATA_DIR: dir, ...env },
+				cwd,
+				env: {
+					...process.env,
+					T3_NOTIFY_DATA_DIR: dir,
+					T3CODE_HOME: home,
+					...env,
+				},
 			},
 		);
 		let output = "";
@@ -49,6 +72,21 @@ test("configuration survives a new process and an invalid edit", async (t) => {
 		resultDelaySeconds: -1,
 	});
 	assert.notEqual(invalid.code, 0);
+	for (const bad of [
+		{ origin: "invalid-url" },
+		{ slackWebhook: "invalid-url" },
+		{
+			eventsSession: {
+				...settings.eventsSession,
+				scopes: ["orchestration:read", "orchestration:operate"],
+			},
+		},
+		{ eventsSession: settings.stateSession },
+	]) {
+		const result = await run(["configure", "--stdin"], { ...settings, ...bad });
+		assert.equal(result.code, 1);
+		assert.match(result.output, new RegExp(Object.keys(bad)[0]));
+	}
 	const status = await run(["status"]);
 	assert.match(status.output, /127\.0\.0\.1:1/);
 	assert.match(status.output, /300.*60/);
@@ -77,10 +115,13 @@ test("status checks separate read and event credentials through actual T3 routes
 	const origin = await serverFor(t, async (req, res) => {
 		res.setHeader("Content-Type", "application/json");
 		const rpc = req.url === "/mcp";
-		const token = rpc ? settings.eventsToken : settings.stateToken;
+		const token = rpc
+			? settings.eventsSession.token
+			: settings.stateSession.token;
 		if (
 			req.headers.authorization !== `Bearer ${token}` ||
-			(failure === "auth" && !rpc)
+			(failure === "auth" && !rpc) ||
+			(failure === "mcp401" && rpc)
 		) {
 			res.writeHead(401);
 			return res.end("{}");
@@ -152,7 +193,7 @@ test("status checks separate read and event credentials through actual T3 routes
 	assert.equal(good.code, 0, good.output);
 	assert.equal(details, 1);
 	assert.deepEqual(polled, events);
-	for (const mode of ["auth", "expiry", "capability", "empty"]) {
+	for (const mode of ["auth", "expiry", "capability", "mcp401", "empty"]) {
 		failure = mode;
 		const status = await run(["status"]);
 		assert.equal(status.code, mode === "empty" ? 0 : 1, status.output);
@@ -160,6 +201,7 @@ test("status checks separate read and event credentials through actual T3 routes
 			status.output,
 			{
 				auth: /授权/,
+				mcp401: /授权/,
 				expiry: /过期/,
 				capability: /协议|能力/,
 				empty: /无线程/,
@@ -215,6 +257,23 @@ test("a manual Slack test makes a single POST and reports its delivery outcome",
 		assert.match(result.output, text);
 		assert.equal(count, before + 1);
 	}
+	const dead = new URL(receiver);
+	const net = await import("node:net");
+	const unused = net.createServer();
+	await new Promise((resolve) => unused.listen(0, "127.0.0.1", resolve));
+	dead.port = String(unused.address().port);
+	await new Promise((resolve) => unused.close(resolve));
+	assert.equal(
+		(
+			await run(
+				["test", "slack"],
+				undefined,
+				{ TEST_RECEIVER: dead.href },
+				preload,
+			)
+		).code,
+		2,
+	);
 });
 
 test("automatic configuration requests two scoped credentials for the selected host", async (t) => {
@@ -226,7 +285,7 @@ test("automatic configuration requests two scoped credentials for the selected h
 	await mkdir(join(home, "userdata"));
 	await writeFile(
 		join(home, "userdata/server-runtime.json"),
-		JSON.stringify({ origin: settings.origin }),
+		JSON.stringify({ origin: settings.origin, pid: process.pid }),
 	);
 	await writeFile(
 		launcher,
@@ -250,5 +309,75 @@ console.log(JSON.stringify({subject:kind,sessionId:'session-'+kind,scopes:['orch
 	assert.match(interrupted.output, /session-cli-issued-session/);
 	assert.match((await run(["status"])).output, /尚未配置/);
 	assert.equal((await run(["configure", "--stdin"], data, env)).code, 0);
-	assert.match((await run(["status"])).output, /2099-01-01/);
+	assert.match((await run(["status"], undefined, env)).output, /2099-01-01/);
+	await writeFile(
+		join(home, "userdata/server-runtime.json"),
+		JSON.stringify({ origin: settings.origin, pid: -1 }),
+	);
+	assert.match(
+		(await run(["status"], undefined, env)).output,
+		/无法确认本机 T3/,
+	);
+	const stale = await run(["configure", "--stdin"], data, env);
+	assert.equal(stale.code, 1);
+	assert.doesNotMatch(stale.output, /session-cli-issued-session/);
+});
+
+test("a slow configuration cannot overwrite a concurrent edit", async (t) => {
+	const { access } = await import("node:fs/promises");
+	const { setTimeout: sleep } = await import("node:timers/promises");
+	const run = await fixture(t);
+	const home = await mkdtemp(join(tmpdir(), "notify-race-"));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	await mkdir(join(home, "userdata"));
+	await writeFile(
+		join(home, "userdata/server-runtime.json"),
+		JSON.stringify({ origin: settings.origin, pid: process.pid }),
+	);
+	const launcher = join(home, "issuer.cjs");
+	await writeFile(
+		launcher,
+		`#!/usr/bin/env node
+const fs=require('node:fs');
+const path=require('node:path');
+const home=process.env.T3CODE_HOME;
+fs.writeFileSync(path.join(home,'started'),'');
+const until=setInterval(()=>{
+if(!fs.existsSync(path.join(home,'release')))return;
+clearInterval(until);
+const subject=process.argv.includes('--subject')?'mcp-client':'cli-issued-session';
+console.log(JSON.stringify({subject,token:'PRIVATE-'+subject,scopes:['orchestration:read'],sessionId:subject,expiresAt:'2099-01-01T00:00:00Z'}));
+},25);`,
+		{ mode: 0o700 },
+	);
+	const env = { T3CODE_HOME: home, T3_CLI_PATH: launcher };
+	const first = run(
+		["configure", "--stdin"],
+		{ origin: settings.origin, slackWebhook: settings.slackWebhook },
+		env,
+	);
+	try {
+		const deadline = Date.now() + 5000;
+		while (
+			!(await access(join(home, "started")).then(
+				() => true,
+				() => false,
+			))
+		) {
+			assert.ok(Date.now() < deadline, "issuer failed to start");
+			await sleep(25);
+		}
+		const second = await run(
+			["configure", "--stdin"],
+			{ ...settings, inputDelaySeconds: 32 },
+			env,
+		);
+		assert.equal(second.code, 0, second.output);
+	} finally {
+		await writeFile(join(home, "release"), "");
+	}
+	const stale = await first;
+	assert.match(stale.output, /被另一进程修改/);
+	assert.equal(stale.code, 1);
+	assert.match((await run(["status"], undefined, env)).output, /300.*32/);
 });

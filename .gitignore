@@ -7,3 +7,4 @@ node_modules/
 dist/
 coverage/
 /.scratch/delayed-reminders/
+/t3-code-notify-*.tgz

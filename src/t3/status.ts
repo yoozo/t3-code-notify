@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CliError, type Config } from "../config.js";
 
+import { requireLiveHost } from "./host.js";
 const version = "2026-07-28";
 const extension = "io.modelcontextprotocol/events";
 const events = [
@@ -11,6 +12,7 @@ const events = [
 const incompatible = "协议或数据格式不兼容，请检查 T3 版本（目标 v0.1.13）。";
 const denied = "授权无效或不足，请重新运行 configure。";
 async function json(url: string, token: string, init: RequestInit = {}) {
+	await requireLiveHost(new URL(url).origin);
 	const res = await fetch(url, {
 		...init,
 		headers: { ...init.headers, Authorization: `Bearer ${token}` },

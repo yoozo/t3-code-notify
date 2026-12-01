@@ -16,3 +16,9 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
+      - name: Install and run the packed CLI outside the checkout
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          npm install -g --prefix "$RUNNER_TEMP/cli" "$RUNNER_TEMP"/t3-code-notify-*.tgz
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/cli/bin/t3-code-notify" --help
