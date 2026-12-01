@@ -4,52 +4,52 @@ import { parseRequestEvent, recheckRequest } from "../t3/requests.js";
 import type { Change, Rules } from "./worker.js";
 
 export function requestReminder(
-	data: {
-		threadId: string;
-		requestId: string;
-		occurredAt: string;
-		kind: "approval" | "user_input";
-	},
-	delaySeconds: number,
+  data: {
+    threadId: string;
+    requestId: string;
+    occurredAt: string;
+    kind: "approval" | "user_input";
+  },
+  delaySeconds: number,
 ): Change {
-	const occurredAt = Date.parse(data.occurredAt);
-	return {
-		add: {
-			kind: "request",
-			threadId: data.threadId,
-			id: data.requestId,
-			occurredAt,
-			dueAt: occurredAt + delaySeconds * 1000,
-			label: data.kind === "approval" ? "有待审批请求" : "有待回答问题",
-		},
-	};
+  const occurredAt = Date.parse(data.occurredAt);
+  return {
+    add: {
+      kind: "request",
+      threadId: data.threadId,
+      id: data.requestId,
+      occurredAt,
+      dueAt: occurredAt + delaySeconds * 1000,
+      label: data.kind === "approval" ? "有待审批请求" : "有待回答问题",
+    },
+  };
 }
 
 export function requestRules(config: Config): Rules {
-	return {
-		kind: "request",
-		events: ["thread.needs_input", "thread.input_resolved"],
-		decode(name, occurrence) {
-			const data = parseRequestEvent(occurrence);
-			if (!data || data.type !== name) return;
-			if (data.type === "thread.input_resolved")
-				return {
-					cancel: {
-						kind: "request",
-						threadId: data.threadId,
-						id: data.requestId,
-					},
-				};
-			return requestReminder(data, config.inputDelaySeconds);
-		},
-		async check(item) {
-			const status = await recheckRequest(
-				(id) => readFullThread(config, id),
-				item.threadId,
-				item.id,
-			);
-			if (status === "pending") return "send";
-			return status === "terminal" ? "cancel" : "wait";
-		},
-	};
+  return {
+    kind: "request",
+    events: ["thread.needs_input", "thread.input_resolved"],
+    decode(name, occurrence) {
+      const data = parseRequestEvent(occurrence);
+      if (!data || data.type !== name) return;
+      if (data.type === "thread.input_resolved")
+        return {
+          cancel: {
+            kind: "request",
+            threadId: data.threadId,
+            id: data.requestId,
+          },
+        };
+      return requestReminder(data, config.inputDelaySeconds);
+    },
+    async check(item) {
+      const status = await recheckRequest(
+        (id) => readFullThread(config, id),
+        item.threadId,
+        item.id,
+      );
+      if (status === "pending") return "send";
+      return status === "terminal" ? "cancel" : "wait";
+    },
+  };
 }

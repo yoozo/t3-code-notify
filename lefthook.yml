@@ -1,0 +1,9 @@
+pre-commit:
+  jobs:
+    - name: format
+      glob: "*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc,md,yml,yaml}"
+      exclude:
+        - package-lock.json
+        - ".scratch/**"
+      run: npm exec --offline -- biome format --write --no-errors-on-unmatched -- {staged_files}
+      stage_fixed: true
