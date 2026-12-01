@@ -29,7 +29,7 @@ async function fixture(t) {
 	const home = join(dir, "host");
 	await mkdir(join(home, "userdata"), { recursive: true });
 	const runtime = join(home, "userdata/server-runtime.json");
-	return async (args, data, env = {}, preload) => {
+	return async (args, data, env = {}, preload, onSpawn) => {
 		if (data?.origin && URL.canParse(data.origin))
 			await writeFile(
 				runtime,
@@ -49,6 +49,7 @@ async function fixture(t) {
 				},
 			},
 		);
+		onSpawn?.(child);
 		let output = "";
 		for (const stream of [child.stdout, child.stderr])
 			stream.on("data", (chunk) => (output += chunk));
@@ -380,4 +381,208 @@ console.log(JSON.stringify({subject,token:'PRIVATE-'+subject,scopes:['orchestrat
 	assert.match(stale.output, /被另一进程修改/);
 	assert.equal(stale.code, 1);
 	assert.match((await run(["status"], undefined, env)).output, /300.*32/);
+});
+
+test("run waits for each round and only sends the still unread result", async (t) => {
+	const run = await fixture(t);
+	const receipts = [];
+	let visited,
+		finished,
+		child,
+		polls = 0;
+	const origin = await serverFor(t, async (req, res) => {
+		res.setHeader("Content-Type", "application/json");
+		if (req.url === "/mcp") {
+			assert.equal(req.headers.authorization, "Bearer PRIVATE-EVENTS");
+			let body = "";
+			for await (const chunk of req) body += chunk;
+			const { id, params, method } = JSON.parse(body);
+			assert.equal(method, "events/poll");
+			assert.equal(params.name, "thread.run_settled");
+			assert.equal(params.arguments.includeSubagentChildren, true);
+			const events = [];
+			if (++polls === 1) assert.equal(params.cursor, null);
+			else if (polls === 2) {
+				assert.equal(params.cursor, "page1");
+				finished = Date.now();
+				visited = new Date(finished - 1).toISOString();
+				for (const [runId, occurredAt] of [
+					["first", visited],
+					["second", new Date(finished).toISOString()],
+					["second", new Date(finished).toISOString()],
+				]) {
+					events.push({
+						data: {
+							type: params.name,
+							threadId: "thread-a",
+							runId,
+							occurredAt,
+							title: "PRIVATE-TITLE",
+						},
+					});
+				}
+			}
+			res.end(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id,
+					result: {
+						events,
+						cursor: `page${polls}`,
+						hasMore: polls === 1,
+						truncated: false,
+						nextPollMs: 5000,
+					},
+				}),
+			);
+		} else {
+			assert.equal(req.url, "/api/orchestration/shell");
+			assert.equal(req.headers.authorization, "Bearer PRIVATE-STATE");
+			assert.equal(req.headers["x-t3-orchestration-protocol"], "2");
+			res.end(
+				JSON.stringify({
+					threads: [{ id: "thread-a", lastVisitedAt: visited }],
+					archivedThreads: [],
+				}),
+			);
+		}
+	});
+	const receiver = await serverFor(t, async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		receipts.push({ at: Date.now(), text: JSON.parse(body).text });
+		res.end("ok");
+		setTimeout(() => child.kill("SIGTERM"), 150);
+	});
+	assert.equal(
+		(
+			await run(["configure", "--stdin"], {
+				...settings,
+				origin,
+				resultDelaySeconds: 1,
+			})
+		).code,
+		0,
+	);
+	const timer = setTimeout(() => child?.kill("SIGKILL"), 8000);
+	try {
+		const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
+			.pathname;
+		const result = await run(
+			["run"],
+			undefined,
+			{ TEST_RECEIVER: receiver },
+			preload,
+			(p) => {
+				child = p;
+			},
+		);
+		assert.equal(result.code, 0, result.output);
+		assert.equal(receipts.length, 1);
+		assert.ok(receipts[0].at >= finished + 1000);
+		assert.match(receipts[0].text, /thread-a/);
+		assert.doesNotMatch(receipts[0].text, /PRIVATE-/);
+	} finally {
+		clearTimeout(timer);
+	}
+});
+
+test("run keeps a missing thread pending until a matching snapshot proves it unread", async (t) => {
+	const run = await fixture(t);
+	let child,
+		reads = 0;
+	const receipts = [];
+	const origin = await serverFor(t, async (req, res) => {
+		res.setHeader("content-type", "application/json");
+		if (req.url === "/mcp") {
+			let body = "";
+			for await (const chunk of req) body += chunk;
+			const { params, id } = JSON.parse(body);
+			const events =
+				params.cursor === null
+					? []
+					: [
+							{
+								data: {
+									type: "thread.run_settled",
+									runId: "settled",
+									threadId: "archive/2",
+									occurredAt: new Date().toISOString(),
+								},
+							},
+						];
+			res.end(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id,
+					result: {
+						events,
+						cursor: "opaque",
+						hasMore: params.cursor === null,
+						truncated: false,
+						nextPollMs: 60000,
+					},
+				}),
+			);
+		} else if (req.url === "/api/orchestration/shell") {
+			res.end(
+				JSON.stringify({
+					threads: [{ id: "other", lastVisitedAt: "2020-01-01T00:00:00Z" }],
+					archivedThreads: [],
+				}),
+			);
+		} else {
+			assert.equal(req.url, "/api/orchestration/threads/archive%2F2");
+			reads++;
+			const thread = {
+				id: reads === 1 ? "other" : "archive/2",
+				lastVisitedAt:
+					reads === 2
+						? null
+						: reads === 3
+							? "yesterday"
+							: "2020-01-01T00:00:00Z",
+			};
+			res.end(
+				JSON.stringify({
+					projection: { thread, runs: [], runtimeRequests: [] },
+				}),
+			);
+		}
+	});
+	const receiver = await serverFor(t, async (req, res) => {
+		for await (const _ of req) {
+		}
+		receipts.push(reads);
+		res.end("ok");
+		setTimeout(() => child.kill("SIGTERM"), 50);
+	});
+	assert.equal(
+		(
+			await run(["configure", "--stdin"], {
+				...settings,
+				origin,
+				resultDelaySeconds: 0,
+			})
+		).code,
+		0,
+	);
+	const timer = setTimeout(() => child?.kill("SIGKILL"), 6500);
+	try {
+		const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
+			.pathname;
+		const result = await run(
+			["run"],
+			undefined,
+			{ TEST_RECEIVER: receiver },
+			preload,
+			(p) => {
+				child = p;
+			},
+		);
+		assert.deepEqual(receipts, [4], result.output);
+		assert.equal(result.code, 0);
+	} finally {
+		clearTimeout(timer);
+	}
 });

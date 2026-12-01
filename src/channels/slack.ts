@@ -17,6 +17,10 @@ const rejected = new Set([
 export type Delivery = "confirmed" | "rejected" | "unknown";
 
 export function testSlack(webhook: string): Promise<Delivery> {
+	return sendSlack(webhook, "[测试] T3 延迟提醒连接成功");
+}
+
+export function sendSlack(webhook: string, text: string): Promise<Delivery> {
 	return new Promise((resolve) => {
 		let connected = false;
 		const req = request(
@@ -71,6 +75,6 @@ export function testSlack(webhook: string): Promise<Delivery> {
 			resolve(beforeConnect ? "rejected" : "unknown");
 		});
 		req.on("close", () => clearTimeout(timer));
-		req.end(JSON.stringify({ text: "[测试] T3 延迟提醒连接成功" }));
+		req.end(JSON.stringify({ text }));
 	});
 }
