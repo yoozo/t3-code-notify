@@ -15,7 +15,7 @@ export function runReminder(run: SettledRun, delaySeconds: number): Change {
       id: run.runId,
       occurredAt: run.occurredAt,
       dueAt: run.occurredAt + delaySeconds * 1000,
-      label: "有未读回合结果",
+      category: "result",
     },
   };
 }

@@ -9,7 +9,7 @@ test("a fresh process lifetime drops deadlines and cursors and ignores older eve
     id: "input",
     occurredAt: 110,
     dueAt: 160,
-    label: "approval",
+    category: "approval",
   };
   const first = new ReminderStore(["slack"], 100);
   first.applyPage("input", null, "cursor", [{ add: item }], false);
@@ -35,7 +35,7 @@ test("a resolved request cannot be requeued by an older pending snapshot", () =>
     id: "input",
     occurredAt: 110,
     dueAt: 160,
-    label: "approval",
+    category: "approval",
   };
   queue.applyPage("input", null, "one", [{ add: item }], false);
   queue.recordSnapshot(1, "one", [{ cancel: item }]);

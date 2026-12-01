@@ -109,12 +109,79 @@ function read(config: Config, path: string) {
 }
 const thread = z.object({
   id: z.string().min(1),
+  title: z.string().optional().catch(undefined),
+  projectId: z.string().optional().catch(undefined),
   lastVisitedAt: z.unknown().optional(),
 });
 export async function readShell(config: Config) {
   return z
-    .object({ threads: z.array(thread), archivedThreads: z.array(thread) })
+    .object({
+      threads: z.array(thread),
+      archivedThreads: z.array(thread),
+      projects: z
+        .array(z.object({ id: z.string(), title: z.string() }))
+        .catch([]),
+    })
     .parse(await read(config, "shell"));
+}
+const assistantReply = z.object({
+  role: z.literal("assistant"),
+  streaming: z.literal(false),
+  threadId: z.string(),
+  runId: z.string(),
+  text: z.string().trim().min(1),
+  createdAt: z.iso.datetime({ offset: true }),
+  notification: z.undefined().optional(),
+  workflowScript: z.literal(false).optional(),
+});
+function replyPreview(messages: unknown[], threadId: string, runId: string) {
+  let latest: z.infer<typeof assistantReply> | undefined;
+  for (const value of messages) {
+    const message = assistantReply.safeParse(value).data;
+    if (
+      message?.threadId === threadId &&
+      message.runId === runId &&
+      (!latest || Date.parse(message.createdAt) >= Date.parse(latest.createdAt))
+    )
+      latest = message;
+  }
+  if (!latest) return;
+  const chars = Array.from(latest.text);
+  return chars.length > 120 ? `${chars.slice(0, 120).join("")}…` : latest.text;
+}
+
+export async function readNoticeLocation(
+  config: Config,
+  threadId: string,
+  runId?: string,
+) {
+  const [shell, detail] = await Promise.all([
+    readShell(config).catch(() => undefined),
+    runId ? readThread(config, threadId).catch(() => undefined) : undefined,
+  ]);
+  const thread =
+    shell?.threads.find((t) => t.id === threadId) ??
+    shell?.archivedThreads.find((t) => t.id === threadId);
+  const project = shell?.projects
+    .find((p) => p.id === thread?.projectId)
+    ?.title.replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 150);
+  const parts = [config.environmentId ?? "", threadId];
+  const url = parts.every(
+    (id) => id && id !== "." && id !== ".." && id.isWellFormed(),
+  )
+    ? `t3code://threads/${parts.map(encodeURIComponent).join("/")}`
+    : undefined;
+  const session = (thread?.title?.trim() || detail?.thread.title)
+    ?.replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 150);
+  const preview =
+    runId && detail
+      ? replyPreview(detail.messages, threadId, runId)
+      : undefined;
+  return { project, url, session, preview };
 }
 export async function readFullThread(
   config: Config,
@@ -129,6 +196,7 @@ export async function readThread(config: Config, threadId: string) {
     .object({
       projection: z.object({
         thread: thread.extend({ id: z.literal(threadId) }),
+        messages: z.array(z.unknown()).catch([]),
         runs: z.array(z.unknown()),
         runtimeRequests: z.array(z.unknown()),
       }),

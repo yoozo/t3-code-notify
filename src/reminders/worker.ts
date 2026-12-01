@@ -1,13 +1,13 @@
 import type { ReminderStore } from "../storage/reminders.js";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Delivery } from "../channels/channel.js";
+import type { Delivery, Notice } from "../channels/channel.js";
 import type { poll } from "../t3/client.js";
 
 export type ItemId = { threadId: string; kind: "run" | "request"; id: string };
 export type Reminder = ItemId & {
   occurredAt: number;
   dueAt: number;
-  label: string;
+  category: Notice["category"];
 };
 export type QueuedReminder = Reminder & { channel: string };
 export type Change = { add: Reminder } | { cancel: ItemId };

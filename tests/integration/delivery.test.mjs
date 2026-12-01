@@ -23,7 +23,7 @@ function worker() {
     id: "1",
     occurredAt: 10,
     dueAt: 20,
-    label: "result",
+    category: "result",
   };
   queue.applyPage("runs", null, "1", [{ add: item }], false);
 
@@ -168,7 +168,7 @@ test("a limited channel retries independently and another channel gets only one 
     id: "1",
     occurredAt: 10,
     dueAt: 20,
-    label: "result",
+    category: "result",
   };
   const retryAt = Date.now() + 300;
 

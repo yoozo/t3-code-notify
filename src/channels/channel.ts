@@ -5,4 +5,13 @@ export type Delivery =
   | "unknown"
   | { retryAt: number };
 
-export type Sender = (text: string) => Promise<Delivery>;
+export type Notice = {
+  category: "result" | "approval" | "question";
+  session?: string;
+  preview?: string;
+  project?: string;
+  url?: string;
+  occurredAt: number;
+};
+
+export type Sender = (notice: Notice) => Promise<Delivery>;

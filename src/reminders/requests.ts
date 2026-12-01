@@ -21,7 +21,7 @@ export function requestReminder(
       id: data.requestId,
       occurredAt,
       dueAt: occurredAt + delaySeconds * 1000,
-      label: data.kind === "approval" ? "有待审批请求" : "有待回答问题",
+      category: data.kind === "approval" ? "approval" : "question",
     },
   };
 }

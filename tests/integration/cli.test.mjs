@@ -518,7 +518,21 @@ test("run waits for each round and only sends the still unread result", async (t
       res.end(
         JSON.stringify({
           projection: {
-            thread: { id: "thread-a" },
+            thread: { id: "thread-a", title: "发布检查" },
+            messages: [
+              ["second", "assistant", `发布检查完成${"好".repeat(130)}`, false],
+              ["first", "assistant", "PRIVATE-earlier", false],
+              ["third", "assistant", "PRIVATE-next", false],
+              ["second", "user", "PRIVATE-prompt", false],
+              ["second", "assistant", "PRIVATE-streaming", true],
+            ].map(([runId, role, text, streaming]) => ({
+              threadId: "thread-a",
+              runId,
+              role,
+              text,
+              streaming,
+              createdAt: new Date().toISOString(),
+            })),
             runs: [],
             runtimeRequests: [],
           },
@@ -569,7 +583,8 @@ test("run waits for each round and only sends the still unread result", async (t
     assert.equal(result.code, 0, result.output);
     assert.equal(receipts.length, 1);
     assert.ok(receipts[0].at >= finished + 1000);
-    assert.match(receipts[0].text, /thread-a/);
+    assert.match(receipts[0].text, /🔗 发布检查/);
+    assert.ok(receipts[0].text.endsWith(`发布检查完成${"好".repeat(114)}…`));
     assert.doesNotMatch(receipts[0].text, /PRIVATE-/);
   } finally {
     clearTimeout(timer);
@@ -577,7 +592,12 @@ test("run waits for each round and only sends the still unread result", async (t
 });
 
 test("run falls back when shell fails and waits until a matching thread snapshot proves it unread", async (t) => {
-  const run = await fixture(t);
+  const directory = await mkdtemp(join(tmpdir(), "notify-no-preview-"));
+  const run = await fixture(t, directory);
+  await writeFile(
+    join(directory, "templates.json"),
+    JSON.stringify({ result: { showPreview: false } }),
+  );
   let child,
     reads = 0;
   const receipts = [];
@@ -684,7 +704,12 @@ test("run falls back when shell fails and waits until a matching thread snapshot
 });
 
 test("run cancels one request and sends only its sibling's short reminder after the input delay", async (t) => {
-  const run = await fixture(t);
+  const dir = await mkdtemp(join(tmpdir(), "notify-template-"));
+  const run = await fixture(t, dir);
+  await writeFile(
+    join(dir, "templates.json"),
+    JSON.stringify({ question: { detail: "请查看待回答的问题 <!channel>。" } }),
+  );
   const threadId = "thread-a";
   let child,
     createdAt,
@@ -741,7 +766,11 @@ test("run cancels one request and sends only its sibling's short reminder after 
       );
     } else if (req.url.endsWith("/shell")) {
       res.end(
-        JSON.stringify({ threads: [{ id: threadId }], archivedThreads: [] }),
+        JSON.stringify({
+          threads: [{ id: threadId, projectId: "p", title: "登录页设计" }],
+          archivedThreads: [],
+          projects: [{ id: "p", title: "我的项目" }],
+        }),
       );
     } else {
       assert.equal(req.url, "/api/orchestration/threads/thread-a");
@@ -788,10 +817,21 @@ test("run cancels one request and sends only its sibling's short reminder after 
     );
     assert.equal(result.code, 0, result.output);
     assert.ok(reads >= 1);
-    assert.deepEqual(
-      messages.map((m) => m.payload),
-      [{ text: "会话 thread-a 有待回答问题" }],
-    );
+    assert.equal(messages.length, 1);
+    const { text, blocks } = messages[0].payload;
+    assert.match(text, /^❓ T3 · 等待回答\n📁 我的项目\n🔗 登录页设计\n/);
+    assert.equal(blocks[0].text.text, "❓ T3 · 等待回答");
+    assert.deepEqual(blocks[1].elements[0].elements[1], {
+      type: "link",
+      text: "登录页设计",
+      url: "t3code://threads/fixture-environment/thread-a",
+    });
+    assert.equal(blocks[2].elements[0].type, "rich_text_quote");
+    assert.deepEqual(blocks[2].elements[0].elements, [
+      { type: "text", text: "请查看待回答的问题 <!channel>。" },
+    ]);
+    assert.match(text, /&lt;!channel&gt;/);
+    assert.doesNotMatch(JSON.stringify(messages[0].payload), /PRIVATE-/);
     assert.ok(messages[0].at >= createdAt + 1000);
   } finally {
     clearTimeout(timer);
@@ -915,10 +955,10 @@ test("each new run skips pre-start pending requests and results, including the p
       clearTimeout(timer);
     }
   }
-  assert.deepEqual(receipts, [
-    "会话 one 有待审批请求",
-    "会话 one 有待回答问题",
-  ]);
+  assert.deepEqual(
+    receipts.map((text) => text.split("\n")[0]),
+    ["✋ T3 · 等待审批", "❓ T3 · 等待回答"],
+  );
 });
 
 for (const gapType of ["截断", "断线重连"])
@@ -1034,7 +1074,8 @@ for (const gapType of ["截断", "断线重连"])
             child = p;
           },
         );
-        assert.deepEqual(texts, ["会话 first 有待回答问题"], result.output);
+        assert.equal(texts.length, 1, result.output);
+        assert.match(texts[0], /^❓ T3 · 等待回答\n🔗 查看会话\n/);
         assert.equal(result.code, 0);
       } finally {
         clearTimeout(timer);

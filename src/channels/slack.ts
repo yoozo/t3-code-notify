@@ -1,4 +1,5 @@
 import type { Delivery } from "./channel.js";
+import type { slackMessage } from "./slack-message.js";
 import { getStreamAsBuffer } from "get-stream";
 import { TLSSocket } from "node:tls";
 import { request } from "node:https";
@@ -25,6 +26,13 @@ export async function testSlack(webhook: string) {
 }
 
 export function sendSlack(webhook: string, text: string): Promise<Delivery> {
+  return postSlack(webhook, { text });
+}
+
+export function postSlack(
+  webhook: string,
+  payload: { text: string } | ReturnType<typeof slackMessage>,
+): Promise<Delivery> {
   return new Promise((resolve) => {
     let connected = false;
     const req = request(
@@ -88,6 +96,6 @@ export function sendSlack(webhook: string, text: string): Promise<Delivery> {
       resolve(beforeConnect ? "unavailable" : "unknown");
     });
     req.on("close", () => clearTimeout(timer));
-    req.end(JSON.stringify({ text }));
+    req.end(JSON.stringify(payload));
   });
 }
