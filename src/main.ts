@@ -5,6 +5,12 @@ import { testSlack } from "./channels/slack.js";
 import { status } from "./t3/status.js";
 import { configure } from "./cli/configure.js";
 
+import {
+	disable,
+	enable,
+	requireMac,
+	serviceStatus,
+} from "./autostart/launch-agent.js";
 import { run } from "./cli/run.js";
 
 async function main() {
@@ -18,21 +24,33 @@ async function main() {
 	const command = positionals.join(" ");
 	if (values.help || !command) {
 		console.log(
-			"用法：t3-code-notify configure [--stdin] | status | test slack | run",
+			"用法：t3-code-notify configure [--stdin] | status | test slack | run | service enable | service disable | service status",
 		);
 		return;
 	}
 	if (
-		!["configure", "status", "test slack", "run"].includes(command) ||
+		![
+			"configure",
+			"status",
+			"test slack",
+			"run",
+			"service enable",
+			"service disable",
+			"service status",
+		].includes(command) ||
 		(values.stdin && command !== "configure")
 	)
 		throw new CliError("无效命令，请运行 --help。");
 	process.umask(0o077);
+	if (command.startsWith("service ")) requireMac();
+	if (command === "service disable") return disable();
+	if (command === "service status") return console.log(serviceStatus());
 	const db = openStore();
 	try {
 		if (command === "configure") return await configure(db, !!values.stdin);
 		const { config } = load(db);
 		if (!config) throw new CliError("尚未配置，请先运行 configure。");
+		if (command === "service enable") return enable();
 		if (command === "run") return await run(config);
 		if (command === "status") {
 			console.log(
@@ -44,6 +62,7 @@ async function main() {
 				config.inputDelaySeconds,
 			);
 			process.exitCode = await status(config);
+			console.log(serviceStatus());
 		} else {
 			const delivery = await testSlack(config.slackWebhook);
 			if (delivery === "confirmed") console.log("Slack 已确认收到测试消息。");

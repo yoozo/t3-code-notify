@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+const launchctl = fileURLToPath(
+	new URL("../fixtures/launchctl.mjs", import.meta.url),
+);
 const entry = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
 function session(subject, token) {
 	return {
@@ -38,11 +41,18 @@ async function fixture(t) {
 		const cwd = await mkdtemp(join(dir, "run-"));
 		const child = spawn(
 			process.execPath,
-			[...(preload ? ["--import", preload] : []), entry, ...args],
+			[
+				"--import",
+				launchctl,
+				...(preload ? ["--import", preload] : []),
+				entry,
+				...args,
+			],
 			{
 				cwd,
 				env: {
 					...process.env,
+					HOME: dir,
 					T3_NOTIFY_DATA_DIR: dir,
 					T3CODE_HOME: home,
 					...env,
@@ -980,3 +990,80 @@ for (const gapType of ["截断", "断线重连"])
 			}
 		},
 	);
+
+test("service enable registers the configured run entry for this login", async (t) => {
+	const run = await fixture(t);
+	const home = await mkdtemp(join(tmpdir(), "notify & service-"));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	const env = { HOME: home, T3_NOTIFY_DATA_DIR: home };
+	assert.equal((await run(["configure", "--stdin"], settings, env)).code, 0);
+	for (let i = 0; i < 2; i++) {
+		const enabled = await run(["service", "enable"], undefined, env);
+		assert.equal(enabled.code, 0, enabled.output);
+	}
+	const xml = await readFile(
+		join(home, "Library/LaunchAgents/com.t3-code-notify.agent.plist"),
+		"utf8",
+	);
+	for (const value of [
+		process.execPath,
+		entry,
+		"run",
+		home.replace("&", "&amp;"),
+	])
+		assert.ok(xml.includes(`<string>${value}</string>`));
+	assert.match(xml, /<key>KeepAlive<\/key>\s*<true\/>/);
+	assert.doesNotMatch(xml, /PRIVATE-|hooks\.slack/);
+});
+
+test("service status distinguishes login registration and a running job", async (t) => {
+	const run = await fixture(t);
+	const empty = await run(["service", "status"]);
+	assert.equal(empty.code, 0, empty.output);
+	assert.match(empty.output, /未启用/);
+	assert.match((await run(["service", "enable"])).output, /configure/);
+	await run(["configure", "--stdin"], settings);
+	await run(["service", "enable"]);
+	assert.match((await run(["service", "status"])).output, /运行中/);
+	assert.match((await run(["status"])).output, /运行中/);
+});
+
+test("service disable stops the job, removes autostart and can be repeated", async (t) => {
+	const run = await fixture(t);
+	await run(["configure", "--stdin"], settings);
+	await run(["service", "enable"]);
+	for (let i = 0; i < 2; i++) {
+		const stopped = await run(["service", "disable"]);
+		assert.equal(stopped.code, 0, stopped.output);
+		assert.match((await run(["service", "status"])).output, /未启用/);
+	}
+	for (const action of ["enable", "status", "disable"]) {
+		const unsupported = await run(["service", action], undefined, {
+			FAKE_PLATFORM: "linux",
+		});
+		assert.equal(unsupported.code, 1);
+		assert.match(unsupported.output, /macOS.*run/);
+	}
+});
+
+test("failed launchctl operations report recoverable status and can be retried", async (t) => {
+	const run = await fixture(t);
+	await run(["configure", "--stdin"], settings);
+	const failed = await run(["service", "enable"], undefined, {
+		FAIL_LAUNCHCTL: "bootstrap",
+	});
+	assert.equal(failed.code, 1);
+	assert.match(failed.output, /加载失败/);
+	assert.match((await run(["service", "status"])).output, /已安装但未加载/);
+	assert.equal((await run(["service", "enable"])).code, 0);
+	assert.equal(
+		(
+			await run(["service", "disable"], undefined, {
+				FAIL_LAUNCHCTL: "bootout",
+			})
+		).code,
+		1,
+	);
+	assert.match((await run(["service", "status"])).output, /运行中/);
+	assert.equal((await run(["service", "disable"])).code, 0);
+});

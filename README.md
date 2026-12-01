@@ -15,7 +15,7 @@ npm install --global ./t3-code-notify-0.0.0.tgz
 t3-code-notify --help
 ```
 
-帮助应列出 `configure`、`status`、`test slack` 和 `run`。若终端找不到命令，在 macOS 或 Linux 上检查 `$(npm prefix -g)/bin` 是否在 PATH 中。开发者也可以用 `npm run build` 后的 `node dist/main.js` 调用这些命令。
+帮助应列出 `configure`、`status`、`test slack`、`run` 和 `service` 子命令。若终端找不到命令，在 macOS 或 Linux 上检查 `$(npm prefix -g)/bin` 是否在 PATH 中。开发者也可以用 `npm run build` 后的 `node dist/main.js` 调用这些命令。
 
 **从 GitHub 安装（提交推送后可用）**。本功能尚未发布到 npm。待包含该功能的提交可在 GitHub 上访问后，可在一个空目录用 Git、Node.js 24 和 npm 打包该提交，再全局安装。把占位符换成该提交的完整 SHA，并使用 npm pack 输出的文件名：
 
@@ -41,7 +41,31 @@ t3-code-notify run
 - 配置保存在当前用户的平台数据目录下，通过 SQLite 原子写入。凭据以明文保存，依靠用户目录权限保护。可用 T3_NOTIFY_DATA_DIR 指定私有数据目录。T3CODE_HOME 和 T3_CLI_PATH 可分别指定 T3 数据目录与本机 CLI 路径。
 - 自动化配置使用 `configure --stdin` 读取一份 JSON，必填 origin、slackWebhook。可选 stateSession、eventsSession（成对提供普通及 MCP 只读签发 JSON，保留 sessionId、token、subject、scopes、expiresAt），以及 resultDelaySeconds、inputDelaySeconds（默认 300、60）。不要将凭据写进命令参数或共享文件。省略两份签发记录 即请求本机签发，要求地址与 T3CODE_HOME 的运行记录一致。
 
+## macOS 登录后在后台运行
+
+在运行 T3 的 Mac 上，用平时运行 T3 的用户登录桌面，完成上面的安装和配置。如果前台的 `run` 还在运行，先按 Ctrl+C。然后在同一用户的终端执行：
+
+```sh
+t3-code-notify service enable
+t3-code-notify service status
+```
+
+看到“运行中”后即可关闭终端。当前用户下次登录桌面时，macOS 会再次启动同一个 `run`。T3 稍后启动时，提醒程序会继续重连。Linux 和 Windows 可用 `run` 前台运行。
+
+每位用户有一个登录启动项。启用时会记录 Node、CLI 和本次配置数据目录的绝对路径；如果配置时指定了 `T3_NOTIFY_DATA_DIR` 或 `T3CODE_HOME`，启用时也要指定相同的目录。凭据保存在配置数据库中。移动 CLI、更换 Node 或切换数据目录后，重新运行 `service enable`。重新配置凭据或等待时间后，依次运行 `service disable` 和 `service enable` 以载入新配置。
+
+停止后台进程并取消下次登录启动：
+
+```sh
+t3-code-notify service disable
+t3-code-notify service status
+```
+
+此时应显示“未启用”。配置和提醒记录会保留。
+
 ## 卸载
+
+如果启用过后台服务，请先运行 `t3-code-notify service disable`。
 
 ```sh
 npm uninstall --global t3-code-notify
@@ -69,7 +93,7 @@ npm uninstall --global t3-code-notify
 ### 安装与使用
 
 - 在 T3 主机上提供简短的安装和首次配置流程，让用户容易确认是否配置成功、提醒是否在运行。计划支持通过包管理工具安装命令行程序，候选包括 npm 和 Homebrew。
-- 目前可前台运行。后台启停、状态查询和主机自启动属于后续功能。无人登录时是否也要启动，留待确认。T3 尚未启动时等待，恢复后自动接续事件。
+- 可前台运行，也可在 macOS 当前用户登录桌面后自动启动。T3 尚未启动时等待，恢复后自动接续事件。
 - 首个渠道为 Slack Incoming Webhook。消息只需说明哪个会话有结果或需要操作，避免发送提示词、回复正文、审批详情和凭据。
 
 ### 扩展与目录组织
