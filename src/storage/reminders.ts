@@ -1,0 +1,196 @@
+import { eventFilter } from "../t3/client.js";
+import { DatabaseSync } from "node:sqlite";
+import type { Change, ItemId, Reminder } from "../reminders/worker.js";
+
+// A change of event filter starts an independent cursor stream.
+const filter = JSON.stringify(eventFilter);
+const identity = "env=? AND threadId=? AND kind=? AND id=? AND channel='slack'";
+
+export class ReminderStore {
+	private db: DatabaseSync;
+	readonly enabledAt: number;
+	constructor(
+		path: string,
+		private env: string,
+		now = Date.now(),
+	) {
+		this.db = new DatabaseSync(path);
+		this.db.exec(`
+   PRAGMA busy_timeout=3000;
+   PRAGMA synchronous=FULL;
+   CREATE TABLE IF NOT EXISTS environments(env TEXT PRIMARY KEY, enabled INTEGER NOT NULL, scan INTEGER NOT NULL DEFAULT 1, discovered INTEGER NOT NULL DEFAULT 0);
+   CREATE TABLE IF NOT EXISTS cursors(env TEXT, name TEXT, filter TEXT, cursor TEXT, PRIMARY KEY(env,name,filter));
+   CREATE TABLE IF NOT EXISTS items(env TEXT, threadId TEXT, kind TEXT, id TEXT, channel TEXT,
+     occurredAt INTEGER, dueAt INTEGER, label TEXT, next INTEGER, state TEXT NOT NULL, attempt TEXT,
+     PRIMARY KEY(env,threadId,kind,id,channel));
+   CREATE TABLE IF NOT EXISTS threads(env TEXT, id TEXT, scanned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(env,id));
+   CREATE INDEX IF NOT EXISTS next_item ON items(env,state,next);
+  `);
+		this.db
+			.prepare("INSERT OR IGNORE INTO environments(env,enabled) VALUES(?,?)")
+			.run(env, now);
+		this.enabledAt = Number(
+			this.db.prepare("SELECT enabled FROM environments WHERE env=?").get(env)
+				?.enabled,
+		);
+	}
+	close() {
+		this.db.close();
+	}
+	private transaction<T>(fn: () => T): T {
+		this.db.exec("BEGIN IMMEDIATE");
+		try {
+			const value = fn();
+			this.db.exec("COMMIT");
+			return value;
+		} catch (e) {
+			this.db.exec("ROLLBACK");
+			throw e;
+		}
+	}
+	cursor(name: string): string | null {
+		const row = this.db
+			.prepare("SELECT cursor FROM cursors WHERE env=? AND name=? AND filter=?")
+			.get(this.env, name, filter);
+		return (row?.cursor as string | null) ?? null;
+	}
+	private apply(changes: Change[]) {
+		const insert = this.db.prepare(
+			"INSERT OR IGNORE INTO items(env,threadId,kind,id,channel,occurredAt,dueAt,label,next,state) VALUES(?,?,?,?,'slack',?,?,?,?,'pending')",
+		);
+		const remember = this.db.prepare(
+			"INSERT OR IGNORE INTO threads(env,id) VALUES(?,?)",
+		);
+		for (const change of changes) {
+			remember.run(
+				this.env,
+				("cancel" in change ? change.cancel : change.add).threadId,
+			);
+			if ("cancel" in change) {
+				this.finish(change.cancel, "cancel");
+				continue;
+			}
+			const r = change.add;
+			if (r.kind === "run" && r.occurredAt < this.enabledAt) continue;
+			insert.run(
+				this.env,
+				r.threadId,
+				r.kind,
+				r.id,
+				r.occurredAt,
+				r.dueAt,
+				r.label,
+				r.dueAt,
+			);
+		}
+	}
+	applyPage(
+		name: string,
+		expected: string | null,
+		cursor: string | null,
+		changes: Change[],
+		rescan: boolean,
+	) {
+		return this.transaction(() => {
+			if (this.cursor(name) !== expected) return false;
+			this.apply(changes);
+			this.db
+				.prepare("INSERT OR REPLACE INTO cursors VALUES(?,?,?,?)")
+				.run(this.env, name, filter, cursor);
+			if (rescan) this.requestScan();
+			return true;
+		});
+	}
+	scanState() {
+		const row = this.db
+			.prepare("SELECT scan,discovered FROM environments WHERE env=?")
+			.get(this.env);
+		if (!row) throw new Error("Missing reminder environment");
+		return {
+			generation: Number(row.scan),
+			discover: row.scan !== row.discovered,
+		};
+	}
+	recordDiscovery(generation: number, ids: string[]) {
+		this.transaction(() => {
+			const insert = this.db.prepare(
+				"INSERT OR IGNORE INTO threads(env,id) VALUES(?,?)",
+			);
+			for (const id of ids) insert.run(this.env, id);
+			this.db
+				.prepare("UPDATE environments SET discovered=? WHERE env=? AND scan=?")
+				.run(generation, this.env, generation);
+		});
+	}
+	outstanding(generation: number) {
+		return this.db
+			.prepare("SELECT id FROM threads WHERE env=? AND scanned<?")
+			.all(this.env, generation)
+			.map((row) => String(row.id));
+	}
+	recordSnapshot(generation: number, id: string, changes: Change[]) {
+		this.transaction(() => {
+			this.apply(changes);
+			this.db
+				.prepare(
+					"UPDATE threads SET scanned=MAX(scanned,?) WHERE env=? AND id=?",
+				)
+				.run(generation, this.env, id);
+		});
+	}
+	wakeOverdue() {
+		this.db
+			.prepare(
+				"UPDATE items SET next=dueAt WHERE env=? AND state='pending' AND next>dueAt",
+			)
+			.run(this.env);
+	}
+	requestScan() {
+		this.db
+			.prepare("UPDATE environments SET scan=scan+1 WHERE env=?")
+			.run(this.env);
+	}
+	due(now: number): Reminder[] {
+		return this.db
+			.prepare(
+				"SELECT threadId,kind,id,occurredAt,dueAt,label FROM items WHERE env=? AND state='pending' AND next<=? ORDER BY next",
+			)
+			.all(this.env, now)
+			.map((row) => ({ ...row }) as Reminder);
+	}
+	nextDue() {
+		const time = this.db
+			.prepare(
+				"SELECT MIN(next) AS time FROM items WHERE env=? AND state='pending'",
+			)
+			.get(this.env)?.time;
+		return time == null ? Infinity : Number(time);
+	}
+	// The delivery worker can commit its exclusive attempt before contacting the channel.
+	reserveAttempt(item: ItemId, attemptId: string, now: number) {
+		return (
+			this.db
+				.prepare(
+					`UPDATE items SET state='sending',attempt=? WHERE ${identity} AND state='pending' AND next<=?`,
+				)
+				.run(attemptId, this.env, item.threadId, item.kind, item.id, now)
+				.changes === 1
+		);
+	}
+	isPending(item: ItemId) {
+		return !!this.db
+			.prepare(`SELECT 1 FROM items WHERE ${identity} AND state='pending'`)
+			.get(this.env, item.threadId, item.kind, item.id);
+	}
+	defer(item: ItemId, until: number) {
+		this.db
+			.prepare(`UPDATE items SET next=? WHERE ${identity} AND state='pending'`)
+			.run(until, this.env, item.threadId, item.kind, item.id);
+	}
+	finish(item: ItemId, reason: "cancel" | "confirmed" | "unknown") {
+		this.db
+			.prepare(`INSERT INTO items(env,threadId,kind,id,channel,state) VALUES(?,?,?,?,'slack',?)
+    ON CONFLICT(env,threadId,kind,id,channel) DO UPDATE SET state=excluded.state WHERE items.state='pending'`)
+			.run(this.env, item.threadId, item.kind, item.id, reason);
+	}
+}

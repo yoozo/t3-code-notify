@@ -60,12 +60,15 @@ export const configSchema = settingsSchema
 	.refine((s) => s.stateToken !== s.eventsToken);
 export type Config = z.infer<typeof configSchema>;
 
-export function openStore() {
+export function dataDirectory() {
 	const dir =
 		process.env.T3_NOTIFY_DATA_DIR ||
 		envPaths("t3-code-notify", { suffix: "" }).data;
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const db = new DatabaseSync(join(dir, "config.sqlite3"));
+	return dir;
+}
+export function openStore() {
+	const db = new DatabaseSync(join(dataDirectory(), "config.sqlite3"));
 	db.exec(
 		"PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, body TEXT NOT NULL)",
 	);

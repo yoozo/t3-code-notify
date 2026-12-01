@@ -450,6 +450,16 @@ test("run waits for each round and only sends the still unread result", async (t
 					},
 				}),
 			);
+		} else if (req.url === "/api/orchestration/threads/thread-a") {
+			res.end(
+				JSON.stringify({
+					projection: {
+						thread: { id: "thread-a" },
+						runs: [],
+						runtimeRequests: [],
+					},
+				}),
+			);
 		} else {
 			assert.equal(req.url, "/api/orchestration/shell");
 			assert.equal(req.headers.authorization, "Bearer PRIVATE-STATE");
@@ -547,6 +557,18 @@ test("run keeps a missing thread pending until a matching snapshot proves it unr
 				}),
 			);
 		} else {
+			if (req.url.endsWith("/threads/other")) {
+				res.end(
+					JSON.stringify({
+						projection: {
+							thread: { id: "other" },
+							runs: [],
+							runtimeRequests: [],
+						},
+					}),
+				);
+				return;
+			}
 			assert.equal(req.url, "/api/orchestration/threads/archive%2F2");
 			reads++;
 			const thread = {
@@ -658,6 +680,10 @@ test("run cancels one request and sends only its sibling's short reminder after 
 					},
 				}),
 			);
+		} else if (req.url.endsWith("/shell")) {
+			res.end(
+				JSON.stringify({ threads: [{ id: threadId }], archivedThreads: [] }),
+			);
 		} else {
 			assert.equal(req.url, "/api/orchestration/threads/thread-a");
 			reads++;
@@ -702,7 +728,7 @@ test("run cancels one request and sends only its sibling's short reminder after 
 			},
 		);
 		assert.equal(result.code, 0, result.output);
-		assert.equal(reads, 1);
+		assert.ok(reads >= 1);
 		assert.deepEqual(
 			messages.map((m) => m.payload),
 			[{ text: "会话 thread-a 有待回答问题" }],
@@ -712,3 +738,245 @@ test("run cancels one request and sends only its sibling's short reminder after 
 		clearTimeout(timer);
 	}
 });
+
+test("first run recovers old pending input, restart recovers archived offline rounds and skips previous delivery", async (t) => {
+	const run = await fixture(t);
+	let phase = 1,
+		interruptedScan = false,
+		completedAt,
+		child;
+	const polls = [],
+		messages = [];
+	const old = "2020-01-01T00:00:00Z";
+	const origin = await serverFor(t, async (req, res) => {
+		res.setHeader("content-type", "application/json");
+		if (req.url === "/mcp") {
+			let body = "";
+			for await (const part of req) body += part;
+			const { id, params } = JSON.parse(body);
+			polls.push([phase, params.cursor]);
+			res.end(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id,
+					result: {
+						events: [],
+						cursor: `epoch${phase}`,
+						truncated: phase === 2 && params.cursor === "epoch1",
+						hasMore: false,
+						nextPollMs: 5000,
+					},
+				}),
+			);
+			return;
+		}
+		const thread = { id: "recover", lastVisitedAt: "2019-01-01T00:00:00Z" };
+		if (req.url.endsWith("/shell")) {
+			res.end(
+				JSON.stringify({
+					threads: phase === 1 ? [thread, { id: "slow" }] : [],
+					archivedThreads: [],
+				}),
+			);
+			return;
+		}
+		if (req.url.endsWith("/threads/slow")) {
+			if (phase === 1) {
+				interruptedScan = true;
+				return;
+			}
+			res.end(
+				JSON.stringify({
+					projection: { thread: { id: "slow" }, runs: [], runtimeRequests: [] },
+				}),
+			);
+			return;
+		}
+		assert.ok(req.url.endsWith("/threads/recover"));
+		const round = (id, time) => ({
+			id,
+			startedAt: old,
+			completedAt: time,
+			status: "completed",
+		});
+		res.end(
+			JSON.stringify({
+				projection: {
+					thread,
+					runs: [
+						round("old", old),
+						...(completedAt ? [round("offline", completedAt)] : []),
+					],
+					runtimeRequests: [
+						{
+							id: "approval",
+							kind: "command",
+							status: "pending",
+							createdAt: old,
+						},
+					],
+				},
+			}),
+		);
+	});
+	const receiver = await serverFor(t, async (req, res) => {
+		let body = "";
+		for await (const part of req) body += part;
+		messages.push(JSON.parse(body).text);
+		res.end("ok");
+		setTimeout(() => child?.kill(phase === 1 ? "SIGKILL" : "SIGTERM"), 150);
+	});
+	assert.equal(
+		(
+			await run(["configure", "--stdin"], {
+				...settings,
+				origin,
+				resultDelaySeconds: 0,
+				inputDelaySeconds: 0,
+			})
+		).code,
+		0,
+	);
+	async function start() {
+		const timer = setTimeout(() => child?.kill("SIGKILL"), 3500);
+		try {
+			return await run(
+				["run"],
+				undefined,
+				{ TEST_RECEIVER: receiver },
+				new URL("../fixtures/slack-loopback.mjs", import.meta.url).pathname,
+				(p) => {
+					child = p;
+				},
+			);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+	assert.equal((await start()).code, null);
+	assert.ok(interruptedScan);
+	assert.deepEqual(messages, ["会话 recover 有待审批请求"]);
+	phase = 2;
+	completedAt = new Date().toISOString();
+	assert.equal((await start()).code, 0);
+	assert.deepEqual(messages, [
+		"会话 recover 有待审批请求",
+		"会话 recover 有未读回合结果",
+	]);
+	assert.equal(polls.filter(([p, c]) => p === 2 && c === "epoch1").length, 3);
+});
+
+for (const gapType of ["截断", "断线重连"])
+	test(
+		gapType +
+			" recovers an overdue request while another snapshot is still offline",
+		async (t) => {
+			const run = await fixture(t);
+			let child,
+				epoch = 1,
+				firstScan = false,
+				slowResponse;
+			const texts = [];
+			const origin = await serverFor(t, async (req, res) => {
+				res.setHeader("content-type", "application/json");
+				if (req.url === "/mcp") {
+					let body = "";
+					for await (const chunk of req) body += chunk;
+					const { id, params } = JSON.parse(body);
+					const runStream = params.name === "thread.run_settled";
+					const gap = runStream && epoch === 1 && firstScan;
+					if (gap) {
+						epoch = 2;
+						if (gapType === "断线重连") {
+							res.writeHead(503);
+							res.end();
+							return;
+						}
+					}
+					res.end(
+						JSON.stringify({
+							jsonrpc: "2.0",
+							id,
+							result: {
+								events: [],
+								cursor: `e${epoch}`,
+								truncated: gap,
+								hasMore: false,
+								nextPollMs: runStream && epoch === 1 ? 50 : 30000,
+							},
+						}),
+					);
+					return;
+				}
+				if (req.url.endsWith("/shell")) {
+					res.end(
+						JSON.stringify({
+							threads:
+								epoch === 1
+									? [{ id: "first" }]
+									: [{ id: "first" }, { id: "slow" }],
+							archivedThreads: [],
+						}),
+					);
+					return;
+				}
+				if (req.url.endsWith("/threads/slow")) {
+					slowResponse = res;
+					return;
+				}
+				firstScan = true;
+				res.end(
+					JSON.stringify({
+						projection: {
+							thread: { id: "first" },
+							runs: [],
+							runtimeRequests:
+								epoch === 1
+									? []
+									: [
+											{
+												id: "needed",
+												kind: "mcp-elicitation",
+												createdAt: "2020-01-01T00:00:00Z",
+												status: "pending",
+											},
+										],
+						},
+					}),
+				);
+			});
+			const receiver = await serverFor(t, async (req, res) => {
+				let body = "";
+				for await (const part of req) body += part;
+				texts.push(JSON.parse(body).text);
+				res.end("ok");
+				setTimeout(() => {
+					child.kill("SIGTERM");
+					slowResponse?.destroy();
+				}, 80);
+			});
+			assert.equal(
+				(await run(["configure", "--stdin"], { ...settings, origin })).code,
+				0,
+			);
+			const timer = setTimeout(() => {
+				child?.kill("SIGKILL");
+				slowResponse?.destroy();
+			}, 3000);
+			try {
+				const result = await run(
+					["run"],
+					undefined,
+					{ TEST_RECEIVER: receiver },
+					new URL("../fixtures/slack-loopback.mjs", import.meta.url).pathname,
+					(p) => {
+						child = p;
+					},
+				);
+				assert.deepEqual(texts, ["会话 first 有待回答问题"], result.output);
+				assert.equal(result.code, 0);
+			} finally {
+				clearTimeout(timer);
+			}
+		},
+	);

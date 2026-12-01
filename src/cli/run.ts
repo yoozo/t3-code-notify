@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import type { Config } from "../config.js";
+import { dataDirectory, type Config } from "../config.js";
 import { sendSlack } from "../channels/slack.js";
 import { poll } from "../t3/client.js";
 import { requestRules } from "../reminders/requests.js";
 import { runRules } from "../reminders/runs.js";
-import { MemoryQueue, work } from "../reminders/worker.js";
+import { recovery } from "../t3/recovery.js";
+import { ReminderStore } from "../storage/reminders.js";
+import { join } from "node:path";
+import { work } from "../reminders/worker.js";
 
 function shortId(id: string) {
 	if (/^[A-Za-z0-9_-]{1,16}$/.test(id)) return id;
@@ -16,10 +19,17 @@ export async function run(config: Config) {
 	const stop = () => controller.abort();
 	process.once("SIGINT", stop);
 	process.once("SIGTERM", stop);
+	const queue = new ReminderStore(
+		join(dataDirectory(), "reminders.sqlite3"),
+		config.origin,
+	);
+	const runs = runRules(config),
+		requests = requestRules(config);
 	try {
 		await work({
-			rules: [runRules(config), requestRules(config)],
-			queue: new MemoryQueue(),
+			rules: [runs, requests],
+			queue,
+			recover: recovery(config, queue, runs, requests),
 			poll: (name, cursor) => poll(config, name, cursor),
 			send: (item) =>
 				sendSlack(
@@ -29,6 +39,7 @@ export async function run(config: Config) {
 			signal: controller.signal,
 		});
 	} finally {
+		queue.close();
 		process.off("SIGINT", stop);
 		process.off("SIGTERM", stop);
 	}
