@@ -13,12 +13,14 @@ export class ReminderStore {
 		path: string,
 		private env: string,
 		now = Date.now(),
+		private configRevision = 0,
 	) {
 		this.db = new DatabaseSync(path);
 		this.db.exec(`
    PRAGMA busy_timeout=3000;
    PRAGMA synchronous=FULL;
    CREATE TABLE IF NOT EXISTS environments(env TEXT PRIMARY KEY, enabled INTEGER NOT NULL, scan INTEGER NOT NULL DEFAULT 1, discovered INTEGER NOT NULL DEFAULT 0);
+   CREATE TABLE IF NOT EXISTS slack_limits(env TEXT PRIMARY KEY, until INTEGER NOT NULL, blockedRevision INTEGER);
    CREATE TABLE IF NOT EXISTS cursors(env TEXT, name TEXT, filter TEXT, cursor TEXT, PRIMARY KEY(env,name,filter));
    CREATE TABLE IF NOT EXISTS items(env TEXT, threadId TEXT, kind TEXT, id TEXT, channel TEXT,
      occurredAt INTEGER, dueAt INTEGER, label TEXT, next INTEGER, state TEXT NOT NULL, attempt TEXT,
@@ -141,7 +143,7 @@ export class ReminderStore {
 	wakeOverdue() {
 		this.db
 			.prepare(
-				"UPDATE items SET next=dueAt WHERE env=? AND state='pending' AND next>dueAt",
+				"UPDATE items SET next=dueAt WHERE env=? AND state='pending' AND attempt IS NULL AND next>dueAt",
 			)
 			.run(this.env);
 	}
@@ -150,7 +152,16 @@ export class ReminderStore {
 			.prepare("UPDATE environments SET scan=scan+1 WHERE env=?")
 			.run(this.env);
 	}
+	private slackAvailableAt() {
+		const row = this.db
+			.prepare("SELECT until,blockedRevision FROM slack_limits WHERE env=?")
+			.get(this.env);
+		return row?.blockedRevision === this.configRevision
+			? Infinity
+			: Number(row?.until ?? 0);
+	}
 	due(now: number): Reminder[] {
+		if (this.slackAvailableAt() > now) return [];
 		return this.db
 			.prepare(
 				"SELECT threadId,kind,id,occurredAt,dueAt,label FROM items WHERE env=? AND state='pending' AND next<=? ORDER BY next",
@@ -164,10 +175,13 @@ export class ReminderStore {
 				"SELECT MIN(next) AS time FROM items WHERE env=? AND state='pending'",
 			)
 			.get(this.env)?.time;
-		return time == null ? Infinity : Number(time);
+		return time == null
+			? Infinity
+			: Math.max(Number(time), this.slackAvailableAt());
 	}
 	// The delivery worker can commit its exclusive attempt before contacting the channel.
 	reserveAttempt(item: ItemId, attemptId: string, now: number) {
+		if (this.slackAvailableAt() > now) return false;
 		return (
 			this.db
 				.prepare(
@@ -177,10 +191,45 @@ export class ReminderStore {
 				.changes === 1
 		);
 	}
-	isPending(item: ItemId) {
-		return !!this.db
-			.prepare(`SELECT 1 FROM items WHERE ${identity} AND state='pending'`)
-			.get(this.env, item.threadId, item.kind, item.id);
+	recoverAttempts() {
+		this.db
+			.prepare(
+				"UPDATE items SET state='unknown' WHERE env=? AND state IN ('sending','sending_cancelled')",
+			)
+			.run(this.env);
+	}
+	completeAttempt(
+		item: ItemId,
+		attemptId: string,
+		state: "confirmed" | "unknown" | "pending",
+		next: number,
+		pause?: "limited" | "rejected",
+	) {
+		this.transaction(() => {
+			const result = this.db
+				.prepare(
+					`UPDATE items SET state=CASE WHEN state='sending_cancelled' AND ?='pending' THEN 'cancel' ELSE ? END,
+					 next=? WHERE ${identity} AND state IN ('sending','sending_cancelled') AND attempt=?`,
+				)
+				.run(
+					state,
+					state,
+					next,
+					this.env,
+					item.threadId,
+					item.kind,
+					item.id,
+					attemptId,
+				);
+			if (result.changes && pause)
+				this.db
+					.prepare("INSERT OR REPLACE INTO slack_limits VALUES(?,?,?)")
+					.run(
+						this.env,
+						pause === "limited" ? next : 0,
+						pause === "rejected" ? this.configRevision : null,
+					);
+		});
 	}
 	defer(item: ItemId, until: number) {
 		this.db
@@ -190,7 +239,8 @@ export class ReminderStore {
 	finish(item: ItemId, reason: "cancel" | "confirmed" | "unknown") {
 		this.db
 			.prepare(`INSERT INTO items(env,threadId,kind,id,channel,state) VALUES(?,?,?,?,'slack',?)
-    ON CONFLICT(env,threadId,kind,id,channel) DO UPDATE SET state=excluded.state WHERE items.state='pending'`)
+    ON CONFLICT(env,threadId,kind,id,channel) DO UPDATE SET state=CASE WHEN items.state='sending' THEN 'sending_cancelled' ELSE excluded.state END
+    WHERE items.state='pending' OR (items.state='sending' AND excluded.state='cancel')`)
 			.run(this.env, item.threadId, item.kind, item.id, reason);
 	}
 }

@@ -72,3 +72,26 @@ test("an unapplied page keeps its cursor and items together; only one due reserv
 	assert.equal(a.reserveAttempt(item, "duplicate", 160), false);
 	assert.deepEqual(a.due(200), []);
 });
+
+test("a resolved request discovered during a refused attempt stays cancelled", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "notify-resolved-"));
+	const store = new ReminderStore(join(dir, "queue.sqlite3"), "local", 0);
+	t.after(async () => {
+		store.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+	const item = {
+		kind: "request",
+		threadId: "one",
+		id: "approval",
+		occurredAt: 10,
+		dueAt: 20,
+		label: "approval",
+	};
+	store.applyPage("input", null, "one", [{ add: item }], false);
+	assert.ok(store.reserveAttempt(item, "first", 20));
+	store.recordSnapshot(1, "one", [{ cancel: item }]);
+	store.completeAttempt(item, "first", "pending", 100);
+	store.applyPage("input", "one", "two", [{ add: item }], false);
+	assert.deepEqual(store.due(100), []);
+});

@@ -48,10 +48,10 @@ async function main() {
 	const db = openStore();
 	try {
 		if (command === "configure") return await configure(db, !!values.stdin);
-		const { config } = load(db);
+		const { config, revision } = load(db);
 		if (!config) throw new CliError("尚未配置，请先运行 configure。");
 		if (command === "service enable") return enable();
-		if (command === "run") return await run(config);
+		if (command === "run") return await run(config, revision);
 		if (command === "status") {
 			console.log(
 				"T3",

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ReminderStore } from "../storage/reminders.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Delivery } from "../channels/slack.js";
@@ -102,12 +103,39 @@ export async function work(options: {
 				const decision = await rule?.check(item).catch(() => "wait");
 				if (signal.aborted) break;
 				if (decision === "cancel") queue.finish(item, "cancel");
-				else if (decision === "send" && queue.isPending(item)) {
+				else if (decision === "send") {
+					const attempt = randomUUID();
+					if (!queue.reserveAttempt(item, attempt, Date.now())) continue;
 					const result = await options
 						.send(item)
 						.catch(() => "unknown" as const);
-					if (result !== "rejected") queue.finish(item, result);
-					else queue.defer(item, Date.now() + retryMs);
+					if (typeof result === "object")
+						queue.completeAttempt(
+							item,
+							attempt,
+							"pending",
+							result.retryAt,
+							"limited",
+						);
+					else if (result === "rejected") {
+						queue.completeAttempt(
+							item,
+							attempt,
+							"pending",
+							Date.now(),
+							"rejected",
+						);
+						console.error(
+							"Slack 已明确拒收，提醒已暂停。请修复后运行 configure 并重启 run。",
+						);
+					} else if (result === "unavailable")
+						queue.completeAttempt(
+							item,
+							attempt,
+							"pending",
+							Date.now() + retryMs,
+						);
+					else queue.completeAttempt(item, attempt, result, 0);
 				} else queue.defer(item, Date.now() + retryMs);
 			}
 			const recoveryWake =
