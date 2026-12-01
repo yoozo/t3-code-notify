@@ -145,9 +145,7 @@ function replyPreview(messages: unknown[], threadId: string, runId: string) {
     )
       latest = message;
   }
-  if (!latest) return;
-  const chars = Array.from(latest.text);
-  return chars.length > 120 ? `${chars.slice(0, 120).join("")}…` : latest.text;
+  return latest?.text;
 }
 
 export async function readNoticeLocation(

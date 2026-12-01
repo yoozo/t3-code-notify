@@ -92,6 +92,7 @@ test("CLI routes nested help and rejects misplaced options without exposing argu
   for (const name of ["enable", "disable", "status"])
     assert.ok(help.output.includes(name));
   for (const args of [
+    ["configure", "--templates"],
     ["status", "--stdin"],
     ["test", "PRIVATE-unknown"],
   ]) {
@@ -583,8 +584,8 @@ test("run waits for each round and only sends the still unread result", async (t
     assert.equal(result.code, 0, result.output);
     assert.equal(receipts.length, 1);
     assert.ok(receipts[0].at >= finished + 1000);
-    assert.match(receipts[0].text, /🔗 发布检查/);
-    assert.ok(receipts[0].text.endsWith(`发布检查完成${"好".repeat(114)}…`));
+    assert.match(receipts[0].text, /💬 发布检查 · 回复结束/);
+    assert.ok(receipts[0].text.includes(`发布检查完成${"好".repeat(130)}`));
     assert.doesNotMatch(receipts[0].text, /PRIVATE-/);
   } finally {
     clearTimeout(timer);
@@ -595,8 +596,8 @@ test("run falls back when shell fails and waits until a matching thread snapshot
   const directory = await mkdtemp(join(tmpdir(), "notify-no-preview-"));
   const run = await fixture(t, directory);
   await writeFile(
-    join(directory, "templates.json"),
-    JSON.stringify({ result: { showPreview: false } }),
+    join(directory, "templates.yaml"),
+    "result:\n  showPreview: false\n",
   );
   let child,
     reads = 0;
@@ -819,14 +820,16 @@ test("run cancels one request and sends only its sibling's short reminder after 
     assert.ok(reads >= 1);
     assert.equal(messages.length, 1);
     const { text, blocks } = messages[0].payload;
-    assert.match(text, /^❓ T3 · 等待回答\n📁 我的项目\n🔗 登录页设计\n/);
-    assert.equal(blocks[0].text.text, "❓ T3 · 等待回答");
+    assert.match(text, /^❓ 登录页设计 · 等待回答\n/);
+    assert.deepEqual(blocks[0], { type: "divider" });
+    assert.match(blocks[3].elements[0].text, /我的项目 · /);
     assert.deepEqual(blocks[1].elements[0].elements[1], {
       type: "link",
       text: "登录页设计",
+      style: { bold: true },
       url: "t3code://threads/fixture-environment/thread-a",
     });
-    assert.equal(blocks[2].elements[0].type, "rich_text_quote");
+    assert.equal(blocks[2].elements[0].type, "rich_text_section");
     assert.deepEqual(blocks[2].elements[0].elements, [
       { type: "text", text: "请查看待回答的问题 <!channel>。" },
     ]);
@@ -957,7 +960,7 @@ test("each new run skips pre-start pending requests and results, including the p
   }
   assert.deepEqual(
     receipts.map((text) => text.split("\n")[0]),
-    ["✋ T3 · 等待审批", "❓ T3 · 等待回答"],
+    ["✋ 查看会话 · 等待审批", "❓ 查看会话 · 等待回答"],
   );
 });
 
@@ -1075,7 +1078,7 @@ for (const gapType of ["截断", "断线重连"])
           },
         );
         assert.equal(texts.length, 1, result.output);
-        assert.match(texts[0], /^❓ T3 · 等待回答\n🔗 查看会话\n/);
+        assert.match(texts[0], /^❓ 查看会话 · 等待回答\n/);
         assert.equal(result.code, 0);
       } finally {
         clearTimeout(timer);

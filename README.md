@@ -110,20 +110,20 @@ npm uninstall --global t3-code-notify
 
 ### 自定义 Slack 提醒模板
 
-默认有三种卡片：💬 回复结束（`result`）、✋ 等待审批（`approval`）、❓ 等待回答（`question`）。每张卡片先显示标题，再列出项目名、可点击的会话标题和事件发生的北京时间，最后用引用样式显示提醒原因。项目名缺失时省略该行。会话入口使用 T3 的 t3code:// 深链接，需要设备支持打开对应环境；缺少环境标识时显示普通文字。缺少标题时显示「查看会话」。回复结束提醒默认在引用区显示本轮最后一条已完成的 AI 回复，最多取前 120 个字符。频道成员可以看到会话标题和这段原文。找不到对应回复时使用模板说明。需要关闭正文预览时，在 templates.json 中设置 `{"result":{"showPreview":false}}`。审批和提问使用各自的模板说明。
+第一次启动提醒（`npm run dev` 或 `t3-code-notify run`）时，程序会在数据目录生成带中文注释的 `templates.yaml`。macOS 默认路径是 `~/Library/Application Support/t3-code-notify/templates.yaml`；设置了 `T3_NOTIFY_DATA_DIR` 时使用该目录。也可以在首次启动前把[完整示例](templates.example.yaml)复制到数据目录并命名为 `templates.yaml`。
 
-要改文案，在 `config.json` 旁边新建 `templates.json`。macOS 默认位置是 `~/Library/Application Support/t3-code-notify/templates.json`。例如，只改审批提醒：
+直接编辑这个 YAML，或者让 AI 修改它。它只包含提醒文案和正文显示设置；连接凭据和等待时间仍用 `configure` 管理。可以只写需要覆盖的字段。例如，让回复最多显示 120 个字符，同时自定义审批标题：
 
-```json
-{
-  "approval": {
-    "title": "✋ 有一项审批等你确认",
-    "detail": "回到 T3 会话，就能查看并处理这项审批。"
-  }
-}
+```yaml
+result:
+  maxPreviewChars: 120 # 删除这一行和空的 result 分组即可恢复默认全文
+approval:
+  title: 需要你确认
 ```
 
-只填写想改的类别和字段即可。标题限单行、最多 150 个字符，说明最多 500 个字符。文案会原样发到 Slack，请只填写适合频道成员看到的内容。下次启动时生效。前台可按 Ctrl+C 后重新运行 `t3-code-notify run`，后台可依次执行 `t3-code-notify service disable` 和 `t3-code-notify service enable`。
+回复结束默认发送本轮最后一条已完成的 AI 回复。设置 `showPreview: false` 可改为只发说明。标题限单行、最多 150 个字符，说明最多 500 个字符。提醒带有会话入口、项目名和事件发生的北京时间。Slack 频道成员可以看到发送的文案和正文。
+
+升级后首次启动时，如果数据目录只有旧版 `templates.json`，会导入已有设置并保留原文件。此后优先读取 YAML。修改后，前台按 Ctrl+C 再启动；后台依次运行 `t3-code-notify service disable` 和 `t3-code-notify service enable`。
 
 ### 扩展与目录组织
 

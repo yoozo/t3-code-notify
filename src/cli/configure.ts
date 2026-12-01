@@ -85,13 +85,13 @@ async function promptInput(previous: Config | undefined) {
   };
 }
 export async function configure(stdin: boolean) {
-  const previous = currentConfig();
   if (!stdin && (!process.stdin.isTTY || !process.stdout.isTTY))
     throw new CliError("非交互配置请使用 configure --stdin。");
   if (stdin && process.stdin.isTTY)
     throw new CliError(
       "--stdin 只接受管道或重定向输入。交互终端请运行 configure。",
     );
+  const previous = currentConfig();
   const { fields, reuse } = stdin
     ? { fields: await readInput(), reuse: false }
     : await promptInput(previous.config);

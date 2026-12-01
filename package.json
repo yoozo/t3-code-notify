@@ -14,9 +14,11 @@
     "commander": "^15.1.0",
     "env-paths": "^4.0.0",
     "get-stream": "^9.0.1",
+    "mdast-util-from-markdown": "^2.1.0",
     "plist": "^5.1.2",
     "proper-lockfile": "^4.1.2",
     "write-file-atomic": "^7.0.1",
+    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -44,6 +46,7 @@
     "format:check": "biome format ."
   },
   "files": [
-    "dist"
+    "dist",
+    "templates.example.yaml"
   ]
 }

@@ -1,0 +1,22 @@
+# T3 提醒模板。用两个空格缩进，保存并重启提醒程序后生效。
+# title 是通知标题（单行，最多 150 个字符），detail 是提醒说明（最多 500 个字符）。
+# 可以只保留要修改的字段。Slack Webhook 和 T3 凭据通过 configure 单独配置。
+
+# 一轮回复结束且仍未读
+result:
+  title: 回复结束
+  # 关闭正文或找不到本轮回复时，显示这段说明。
+  detail: 这轮结果仍未读，可以回到会话查看。
+  # true 会把本轮 AI 回复发到 Slack；false 只发提醒说明。
+  showPreview: true
+  # 默认显示全文。如需限长，取消下一行的注释，填写正整数。
+  # maxPreviewChars: 120
+# 审批仍需处理
+approval:
+  title: 等待审批
+  detail: 这项审批仍待处理，请回到会话确认。
+
+# 问题仍待回答
+question:
+  title: 等待回答
+  detail: 这个问题仍在等你回答。
