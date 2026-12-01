@@ -120,7 +120,7 @@ test("the full-thread reader encodes the ID and uses the ordinary read-only cred
 		if (previous === undefined) delete process.env.T3CODE_HOME;
 		else process.env.T3CODE_HOME = previous;
 	});
-	const { readFullThread } = await import("../../dist/t3/status.js");
+	const { readFullThread } = await import("../../dist/t3/client.js");
 	const calls = [];
 	const server = createServer((req, res) => {
 		calls.push([

@@ -5,6 +5,8 @@ import { testSlack } from "./channels/slack.js";
 import { status } from "./t3/status.js";
 import { configure } from "./cli/configure.js";
 
+import { run } from "./cli/run.js";
+
 async function main() {
 	const { positionals, values } = parseArgs({
 		allowPositionals: true,
@@ -16,12 +18,12 @@ async function main() {
 	const command = positionals.join(" ");
 	if (values.help || !command) {
 		console.log(
-			"用法：t3-code-notify configure [--stdin] | status | test slack",
+			"用法：t3-code-notify configure [--stdin] | status | test slack | run",
 		);
 		return;
 	}
 	if (
-		!["configure", "status", "test slack"].includes(command) ||
+		!["configure", "status", "test slack", "run"].includes(command) ||
 		(values.stdin && command !== "configure")
 	)
 		throw new CliError("无效命令，请运行 --help。");
@@ -31,6 +33,7 @@ async function main() {
 		if (command === "configure") return await configure(db, !!values.stdin);
 		const { config } = load(db);
 		if (!config) throw new CliError("尚未配置，请先运行 configure。");
+		if (command === "run") return await run(config);
 		if (command === "status") {
 			console.log(
 				"T3",
