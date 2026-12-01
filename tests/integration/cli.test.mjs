@@ -822,8 +822,23 @@ test("first run recovers old pending input, restart recovers archived offline ro
 	const receiver = await serverFor(t, async (req, res) => {
 		let body = "";
 		for await (const part of req) body += part;
+		assert.equal(req.method, "POST");
 		messages.push(JSON.parse(body).text);
-		res.end("ok");
+		if (phase === 2) res.end("ok");
+		else {
+			const competitor = await run(
+				["run"],
+				undefined,
+				{ TEST_RECEIVER: receiver },
+				new URL("../fixtures/slack-loopback.mjs", import.meta.url).pathname,
+				(p) => {
+					const deadline = setTimeout(() => p.kill("SIGKILL"), 1500);
+					p.once("close", () => clearTimeout(deadline));
+				},
+			);
+			assert.equal(competitor.code, 1);
+			assert.match(competitor.output, /已有提醒进程运行/);
+		}
 		setTimeout(() => child?.kill(phase === 1 ? "SIGKILL" : "SIGTERM"), 150);
 	});
 	assert.equal(

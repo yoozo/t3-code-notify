@@ -14,10 +14,18 @@ const rejected = new Set([
 	"team_disabled",
 	"user_not_found",
 ]);
-export type Delivery = "confirmed" | "rejected" | "unknown";
+export type Delivery =
+	| "confirmed"
+	| "rejected"
+	| "unavailable"
+	| "unknown"
+	| { retryAt: number };
 
-export function testSlack(webhook: string): Promise<Delivery> {
-	return sendSlack(webhook, "[测试] T3 延迟提醒连接成功");
+export async function testSlack(webhook: string) {
+	const result = await sendSlack(webhook, "[测试] T3 延迟提醒连接成功");
+	return typeof result === "object" || result === "unavailable"
+		? "rejected"
+		: result;
 }
 
 export function sendSlack(webhook: string, text: string): Promise<Delivery> {
@@ -32,6 +40,20 @@ export function sendSlack(webhook: string, text: string): Promise<Delivery> {
 			},
 			(res) => {
 				const status = res.statusCode ?? 0;
+				if (status === 429) {
+					const now = Date.now();
+					const header = res.headers["retry-after"]?.trim() ?? "";
+					const until = /^\d+$/.test(header)
+						? now + Number(header) * 1000
+						: Date.parse(header);
+					resolve({
+						retryAt: Number.isNaN(until)
+							? now + 1000
+							: Math.min(Number.MAX_SAFE_INTEGER, Math.max(now + 1000, until)),
+					});
+					res.resume();
+					return;
+				}
 				const parts: Buffer[] = [];
 				let size = 0;
 				res.on("error", () => resolve("unknown"));
@@ -47,10 +69,7 @@ export function sendSlack(webhook: string, text: string): Promise<Delivery> {
 				res.on("end", () => {
 					const body = Buffer.concat(parts).toString().trim();
 					if (status === 200 && body === "ok") resolve("confirmed");
-					else if (
-						status === 429 ||
-						(status >= 400 && status < 500 && rejected.has(body))
-					)
+					else if (status >= 400 && status < 500 && rejected.has(body))
 						resolve("rejected");
 					else resolve("unknown");
 				});
@@ -72,7 +91,7 @@ export function sendSlack(webhook: string, text: string): Promise<Delivery> {
 					"ENETUNREACH",
 					"EHOSTUNREACH",
 				].includes(err.code ?? "");
-			resolve(beforeConnect ? "rejected" : "unknown");
+			resolve(beforeConnect ? "unavailable" : "unknown");
 		});
 		req.on("close", () => clearTimeout(timer));
 		req.end(JSON.stringify({ text }));
