@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { environmentKey, ReminderStore } from "../../dist/storage/reminders.js";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,11 +30,15 @@ const settings = {
 	slackWebhook: "https://hooks.slack.com/services/T123/B123/PRIVATE-WEBHOOK",
 };
 
-async function fixture(t) {
-	const dir = await mkdtemp(join(tmpdir(), "notify-test-"));
+async function fixture(t, directory) {
+	const dir = directory ?? (await mkdtemp(join(tmpdir(), "notify-test-")));
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	const home = join(dir, "host");
 	await mkdir(join(home, "userdata"), { recursive: true });
+	await writeFile(
+		join(home, "userdata/environment-id"),
+		"fixture-environment\n",
+	);
 	const runtime = join(home, "userdata/server-runtime.json");
 	return async (args, data, env = {}, preload, onSpawn) => {
 		if (data?.origin && URL.canParse(data.origin))
@@ -295,6 +303,10 @@ test("automatic configuration requests two scoped credentials for the selected h
 	const launcher = join(home, "fake-t3.cjs");
 	await mkdir(join(home, "userdata"));
 	await writeFile(
+		join(home, "userdata/environment-id"),
+		"fixture-environment\n",
+	);
+	await writeFile(
 		join(home, "userdata/server-runtime.json"),
 		JSON.stringify({ origin: settings.origin, pid: process.pid }),
 	);
@@ -341,6 +353,10 @@ test("a slow configuration cannot overwrite a concurrent edit", async (t) => {
 	const home = await mkdtemp(join(tmpdir(), "notify-race-"));
 	t.after(() => rm(home, { recursive: true, force: true }));
 	await mkdir(join(home, "userdata"));
+	await writeFile(
+		join(home, "userdata/environment-id"),
+		"fixture-environment\n",
+	);
 	await writeFile(
 		join(home, "userdata/server-runtime.json"),
 		JSON.stringify({ origin: settings.origin, pid: process.pid }),
@@ -1081,4 +1097,122 @@ test("failed launchctl operations report recoverable status and can be retried",
 	);
 	assert.match((await run(["service", "status"])).output, /运行中/);
 	assert.equal((await run(["service", "disable"])).code, 0);
+});
+
+test("port changes retain migrated queues and refusals while another environment on that port is isolated", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "notify-identity-"));
+	const run = await fixture(t, dir);
+	const path = join(dir, "reminders.sqlite3");
+	const configPath = join(dir, "config.sqlite3");
+	const host = join(dir, "host/userdata");
+	const origin = await serverFor(t, (req, res) => {
+		const valid =
+			req.url === "/api/auth/session" &&
+			req.headers.authorization === "Bearer PRIVATE-STATE";
+		res
+			.writeHead(valid ? 200 : 404, { "content-type": "application/json" })
+			.end(
+				JSON.stringify(
+					valid
+						? { authenticated: true, permissions: ["orchestration:read"] }
+						: {},
+				),
+			);
+	});
+	const fresh = await run(["service", "status"]);
+	assert.equal(fresh.code, 0);
+	assert.ok(!existsSync(configPath));
+	assert.ok(!existsSync(path));
+	assert.equal(
+		(await run(["configure", "--stdin"], { ...settings, origin })).code,
+		0,
+	);
+	await run(["status"]);
+	assert.ok(!existsSync(path));
+
+	// An installation upgraded from the version that keyed everything by origin.
+	const db = new DatabaseSync(configPath);
+	const body = JSON.parse(db.prepare("SELECT body FROM config").get().body);
+	delete body.environmentId;
+	db.prepare("UPDATE config SET body=?").run(JSON.stringify(body));
+	db.close();
+	const legacy = new ReminderStore(path, origin, 123, 1);
+	const item = {
+		kind: "run",
+		threadId: "one",
+		id: "old",
+		occurredAt: 200,
+		dueAt: 300,
+		label: "test",
+	};
+	legacy.applyPage("thread.run_settled", null, "saved", [{ add: item }], false);
+	assert.ok(legacy.reserveAttempt(item, "attempt", 300));
+	legacy.completeAttempt(item, "attempt", "pending", 300, "rejected");
+	legacy.close();
+
+	const runUntil = async (condition) => {
+		let child;
+		const exited = run(["run"], undefined, {}, undefined, (p) => {
+			child = p;
+		});
+		await sleep(10);
+		try {
+			const deadline = Date.now() + 4000;
+			while (!condition()) {
+				assert.ok(Date.now() < deadline, "worker did not initialize queue");
+				await sleep(20);
+			}
+		} finally {
+			child?.kill("SIGTERM");
+			await exited;
+		}
+	};
+	const queues = new DatabaseSync(path, { readOnly: true });
+	t.after(() => queues.close());
+	const key = environmentKey("fixture-environment");
+	const enabled = (env) =>
+		queues.prepare("SELECT enabled FROM environments WHERE env=?").get(env)
+			?.enabled;
+	await runUntil(() => enabled(key) === 123);
+	assert.equal(enabled(origin), undefined);
+	assert.equal(
+		queues.prepare("SELECT cursor FROM cursors WHERE env=?").get(key).cursor,
+		"saved",
+	);
+	for (const args of [["service", "status"], ["status"]]) {
+		const result = await run(args);
+		assert.equal(result.code, 1);
+		assert.match(result.output, /拒收.*configure.*重启/);
+	}
+
+	// Reconfigure the same instance on an offline port, then restart offline.
+	assert.equal((await run(["configure", "--stdin"], settings)).code, 0);
+	assert.match((await run(["service", "status"])).output, /已保存新配置.*重启/);
+	await rm(join(host, "server-runtime.json"));
+	await runUntil(
+		() => !queues.prepare("SELECT 1 FROM slack_limits WHERE env=?").get(key),
+	);
+	assert.equal(enabled(key), 123);
+	assert.equal(
+		queues.prepare("SELECT state FROM items WHERE env=? AND id='old'").get(key)
+			.state,
+		"pending",
+	);
+	assert.equal((await run(["service", "status"])).code, 0);
+	await writeFile(join(host, "environment-id"), "other-environment");
+	assert.equal((await run(["configure", "--stdin"], settings)).code, 0);
+	const otherKey = environmentKey("other-environment");
+	await runUntil(() => !!enabled(otherKey));
+	assert.notEqual(enabled(otherKey), 123);
+	assert.equal(
+		queues.prepare("SELECT count(*) AS n FROM items WHERE env=?").get(otherKey)
+			.n,
+		0,
+	);
+	assert.equal(
+		queues
+			.prepare("SELECT count(*) AS n FROM cursors WHERE env=?")
+			.get(otherKey).n,
+		0,
+	);
 });

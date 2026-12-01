@@ -1,10 +1,51 @@
 import { eventFilter } from "../t3/client.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { dataPath, type Config } from "../config.js";
 import { DatabaseSync } from "node:sqlite";
 import type { Change, ItemId, Reminder } from "../reminders/worker.js";
 
 // A change of event filter starts an independent cursor stream.
 const filter = JSON.stringify(eventFilter);
 const identity = "env=? AND threadId=? AND kind=? AND id=? AND channel='slack'";
+
+export function queuePath() {
+	return join(dataPath(), "reminders.sqlite3");
+}
+export function environmentKey(id: string) {
+	return `environment:${id}`;
+}
+function readQueue<T>(read: (db: DatabaseSync) => T) {
+	if (!existsSync(queuePath())) return;
+	const db = new DatabaseSync(queuePath(), { readOnly: true, timeout: 3000 });
+	try {
+		return read(db);
+	} finally {
+		db.close();
+	}
+}
+export function hasLegacyQueue(origin: string) {
+	return readQueue(
+		(db) => !!db.prepare("SELECT 1 FROM environments WHERE env=?").get(origin),
+	);
+}
+export function deliveryWarning(config: Config, revision: number) {
+	const env = config.environmentId
+		? environmentKey(config.environmentId)
+		: config.origin;
+	const blocked = readQueue((db) => {
+		const key = db.prepare("SELECT 1 FROM environments WHERE env=?").get(env)
+			? env
+			: (config.legacyOrigin ?? env);
+		return db
+			.prepare("SELECT blockedRevision FROM slack_limits WHERE env=?")
+			.get(key)?.blockedRevision;
+	});
+	if (typeof blocked !== "number") return;
+	return blocked === revision
+		? "Slack 已明确拒收，提醒已暂停。请修复频道或 Webhook，运行 configure 并重启 run（后台请依次运行 service disable 和 service enable）。"
+		: "Slack 拒收后已保存新配置，请重启 run（后台请依次运行 service disable 和 service enable）。";
+}
 
 export class ReminderStore {
 	private db: DatabaseSync;
@@ -14,6 +55,7 @@ export class ReminderStore {
 		private env: string,
 		now = Date.now(),
 		private configRevision = 0,
+		legacyOrigin?: string,
 	) {
 		this.db = new DatabaseSync(path);
 		this.db.exec(`
@@ -28,9 +70,29 @@ export class ReminderStore {
    CREATE TABLE IF NOT EXISTS threads(env TEXT, id TEXT, scanned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(env,id));
    CREATE INDEX IF NOT EXISTS next_item ON items(env,state,next);
   `);
-		this.db
-			.prepare("INSERT OR IGNORE INTO environments(env,enabled) VALUES(?,?)")
-			.run(env, now);
+		this.transaction(() => {
+			if (
+				legacyOrigin &&
+				!this.db.prepare("SELECT 1 FROM environments WHERE env=?").get(env)
+			) {
+				for (const table of [
+					"environments",
+					"items",
+					"threads",
+					"cursors",
+					"slack_limits",
+				])
+					this.db
+						.prepare(`UPDATE ${table} SET env=? WHERE env=?`)
+						.run(env, legacyOrigin);
+			}
+			this.db
+				.prepare("INSERT OR IGNORE INTO environments(env,enabled) VALUES(?,?)")
+				.run(env, now);
+			this.db
+				.prepare("DELETE FROM slack_limits WHERE env=? AND blockedRevision < ?")
+				.run(env, configRevision);
+		});
 		this.enabledAt = Number(
 			this.db.prepare("SELECT enabled FROM environments WHERE env=?").get(env)
 				?.enabled,

@@ -1,3 +1,4 @@
+import { TLSSocket } from "node:tls";
 import { request } from "node:https";
 
 const rejected = new Set([
@@ -75,22 +76,28 @@ export function sendSlack(webhook: string, text: string): Promise<Delivery> {
 				});
 			},
 		);
-		const timer = setTimeout(() => req.destroy(new Error("deadline")), 8000);
+		const deadline = new Error("deadline");
+		const timer = setTimeout(() => req.destroy(deadline), 8000);
 		req.on("socket", (socket) =>
-			socket.once("connect", () => {
-				connected = true;
-			}),
+			socket.once(
+				socket instanceof TLSSocket ? "secureConnect" : "connect",
+				() => {
+					connected = true;
+				},
+			),
 		);
 		req.on("error", (err: NodeJS.ErrnoException) => {
 			const beforeConnect =
 				!connected &&
-				[
-					"ENOTFOUND",
-					"EAI_AGAIN",
-					"ECONNREFUSED",
-					"ENETUNREACH",
-					"EHOSTUNREACH",
-				].includes(err.code ?? "");
+				(err === deadline ||
+					[
+						"ETIMEDOUT",
+						"ENOTFOUND",
+						"EAI_AGAIN",
+						"ECONNREFUSED",
+						"ENETUNREACH",
+						"EHOSTUNREACH",
+					].includes(err.code ?? ""));
 			resolve(beforeConnect ? "unavailable" : "unknown");
 		});
 		req.on("close", () => clearTimeout(timer));

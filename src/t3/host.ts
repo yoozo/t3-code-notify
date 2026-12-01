@@ -21,11 +21,25 @@ export async function localOrigin() {
 		return undefined;
 	}
 }
-export async function requireLiveHost(origin: string) {
+export async function localEnvironmentId() {
+	try {
+		// v0.1.13 stores this identity alongside server-runtime.json across restarts.
+		const id = (
+			await readFile(join(home, "userdata/environment-id"), "utf8")
+		).trim();
+		if (id) return id;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	throw new CliError("缺少本机 T3 环境标识，请启动 T3 并检查 T3CODE_HOME。");
+}
+export async function requireLiveHost(origin: string, environmentId?: string) {
 	if (origin !== (await localOrigin()))
 		throw new CliError(
 			"无法确认本机 T3 正在使用该地址，请启动 T3 并检查 T3CODE_HOME 和端口。",
 		);
+	if (environmentId && environmentId !== (await localEnvironmentId()))
+		throw new CliError("本机 T3 环境已改变，请重新运行 configure。");
 }
 const issued = z.object({
 	sessionId: z.string().min(1),

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { CliError, load, openStore } from "./config.js";
+import { CliError, currentConfig, openStore } from "./config.js";
+import { deliveryWarning } from "./storage/reminders.js";
 import { testSlack } from "./channels/slack.js";
 import { status } from "./t3/status.js";
 import { configure } from "./cli/configure.js";
@@ -44,38 +45,47 @@ async function main() {
 	process.umask(0o077);
 	if (command.startsWith("service ")) requireMac();
 	if (command === "service disable") return disable();
-	if (command === "service status") return console.log(serviceStatus());
-	const db = openStore();
-	try {
-		if (command === "configure") return await configure(db, !!values.stdin);
-		const { config, revision } = load(db);
-		if (!config) throw new CliError("尚未配置，请先运行 configure。");
-		if (command === "service enable") return enable();
-		if (command === "run") return await run(config, revision);
-		if (command === "status") {
-			console.log(
-				"T3",
-				config.origin,
-				"· 等待秒数（结果/请求）",
-				config.resultDelaySeconds,
-				"/",
-				config.inputDelaySeconds,
-			);
-			process.exitCode = await status(config);
-			console.log(serviceStatus());
-		} else {
-			const delivery = await testSlack(config.slackWebhook);
-			if (delivery === "confirmed") console.log("Slack 已确认收到测试消息。");
-			else if (delivery === "rejected") {
-				console.error("确定未发出，请检查网络、频道或 Webhook 配置后再试。");
-				process.exitCode = 2;
-			} else {
-				console.error("可能已送达，已停止重发。请检查 Slack 频道。");
-				process.exitCode = 3;
-			}
+	if (command === "configure") {
+		const db = openStore();
+		try {
+			return await configure(db, !!values.stdin);
+		} finally {
+			db.close();
 		}
-	} finally {
-		db.close();
+	}
+	const { config, revision } = currentConfig();
+	if (command === "status" || command === "service status") {
+		const warning = config && deliveryWarning(config, revision);
+		if (warning) {
+			console.log(warning);
+			process.exitCode = 1;
+		}
+	}
+	if (command === "service status") return console.log(serviceStatus());
+	if (!config) throw new CliError("尚未配置，请先运行 configure。");
+	if (command === "service enable") return enable();
+	if (command === "run") return await run(config, revision);
+	if (command === "status") {
+		console.log(
+			"T3",
+			config.origin,
+			"· 等待秒数（结果/请求）",
+			config.resultDelaySeconds,
+			"/",
+			config.inputDelaySeconds,
+		);
+		if (await status(config)) process.exitCode = 1;
+		console.log(serviceStatus());
+	} else {
+		const delivery = await testSlack(config.slackWebhook);
+		if (delivery === "confirmed") console.log("Slack 已确认收到测试消息。");
+		else if (delivery === "rejected") {
+			console.error("确定未发出，请检查网络、频道或 Webhook 配置后再试。");
+			process.exitCode = 2;
+		} else {
+			console.error("可能已送达，已停止重发。请检查 Slack 频道。");
+			process.exitCode = 3;
+		}
 	}
 }
 

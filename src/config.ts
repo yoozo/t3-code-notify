@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import envPaths from "env-paths";
@@ -52,6 +52,8 @@ export const settingsSchema = z.strictObject({
 });
 export const configSchema = settingsSchema
 	.extend({
+		environmentId: z.string().min(1).optional(),
+		legacyOrigin: originSchema.optional(),
 		stateToken: token,
 		eventsToken: token,
 		stateExpiresAt: z.iso.datetime().optional(),
@@ -60,10 +62,14 @@ export const configSchema = settingsSchema
 	.refine((s) => s.stateToken !== s.eventsToken);
 export type Config = z.infer<typeof configSchema>;
 
-export function dataDirectory() {
-	const dir =
+export function dataPath() {
+	return (
 		process.env.T3_NOTIFY_DATA_DIR ||
-		envPaths("t3-code-notify", { suffix: "" }).data;
+		envPaths("t3-code-notify", { suffix: "" }).data
+	);
+}
+export function dataDirectory() {
+	const dir = dataPath();
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	return dir;
 }
@@ -81,6 +87,27 @@ export function load(db: DatabaseSync) {
 		revision: Number(row.revision),
 		config: configSchema.parse(JSON.parse(String(row.body))),
 	};
+}
+export function currentConfig() {
+	const path = join(dataPath(), "config.sqlite3");
+	if (!existsSync(path)) return { revision: 0, config: undefined };
+	const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 });
+	try {
+		return load(db);
+	} finally {
+		db.close();
+	}
+}
+export function bindLegacyConfig(config: Config, revision: number) {
+	const db = openStore();
+	try {
+		const result = db
+			.prepare("UPDATE config SET body=? WHERE revision=?")
+			.run(JSON.stringify(config), revision);
+		if (!result.changes) throw new CliError("配置已改变，请重启 run。");
+	} finally {
+		db.close();
+	}
 }
 export function save(db: DatabaseSync, config: Config, revision: number) {
 	const body = JSON.stringify(config);

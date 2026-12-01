@@ -7,9 +7,14 @@ export const extension = "io.modelcontextprotocol/events";
 export const incompatible =
 	"协议或数据格式不兼容，请检查 T3 版本（目标 v0.1.13）。";
 export const denied = "授权无效或不足，请重新运行 configure。";
-export async function json(url: string, token: string, init: RequestInit = {}) {
-	await requireLiveHost(new URL(url).origin);
-	const res = await fetch(url, {
+export async function json(
+	config: Config,
+	path: string,
+	token: string,
+	init: RequestInit = {},
+) {
+	await requireLiveHost(config.origin, config.environmentId);
+	const res = await fetch(config.origin + path, {
 		...init,
 		headers: { ...init.headers, Authorization: `Bearer ${token}` },
 		redirect: "error",
@@ -77,7 +82,7 @@ export async function rpc(
 			result: z.record(z.string(), z.unknown()),
 		})
 		.parse(
-			await json(`${config.origin}/mcp`, config.eventsToken, {
+			await json(config, "/mcp", config.eventsToken, {
 				method: "POST",
 				headers,
 				body: JSON.stringify(body),
@@ -96,7 +101,7 @@ export const pageSchema = z.object({
 
 function read(config: Config, path: string) {
 	checkExpiry(config.stateExpiresAt);
-	return json(`${config.origin}/api/orchestration/${path}`, config.stateToken, {
+	return json(config, `/api/orchestration/${path}`, config.stateToken, {
 		headers: { "x-t3-orchestration-protocol": "2" },
 	});
 }
@@ -143,4 +148,21 @@ export async function poll(
 			arguments: eventFilter,
 		}),
 	);
+}
+
+export async function verifyReadSession(config: Config) {
+	checkExpiry(config.stateExpiresAt);
+	const session = z
+		.object({
+			authenticated: z.boolean(),
+			permissions: z.array(z.string()).optional(),
+			scopes: z.array(z.string()).optional(),
+			expiresAt: z.iso.datetime().optional(),
+		})
+		.parse(await json(config, "/api/auth/session", config.stateToken));
+	if (!session.authenticated) throw new CliError(denied);
+	const permissions = session.permissions ?? session.scopes;
+	if (permissions?.length !== 1 || permissions[0] !== "orchestration:read")
+		throw new CliError("需要仅含 orchestration:read 的只读授权。");
+	checkExpiry(session.expiresAt);
 }

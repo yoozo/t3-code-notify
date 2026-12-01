@@ -21,7 +21,7 @@ check_install() {
   npm uninstall --global --prefix "$prefix" t3-code-notify
   test ! -e "$cli"
   test ! -L "$cli"
-  test -f "$data/config.sqlite3"
+  test ! -e "$data/config.sqlite3"
 }
 
 git clone --quiet --bare "$repo" source.git

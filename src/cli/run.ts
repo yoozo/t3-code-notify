@@ -1,12 +1,24 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { CliError, dataDirectory, type Config } from "../config.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+	bindLegacyConfig,
+	CliError,
+	dataDirectory,
+	type Config,
+} from "../config.js";
 import { sendSlack } from "../channels/slack.js";
-import { poll } from "../t3/client.js";
+import { localEnvironmentId } from "../t3/host.js";
+import { verifyReadSession, poll } from "../t3/client.js";
 import { requestRules } from "../reminders/requests.js";
 import { runRules } from "../reminders/runs.js";
 import { recovery } from "../t3/recovery.js";
-import { ReminderStore } from "../storage/reminders.js";
+import {
+	environmentKey,
+	hasLegacyQueue,
+	queuePath,
+	ReminderStore,
+} from "../storage/reminders.js";
 import { join } from "node:path";
 import { work } from "../reminders/worker.js";
 
@@ -36,11 +48,54 @@ async function runWithLock(config: Config, revision: number) {
 	const stop = () => controller.abort();
 	process.once("SIGINT", stop);
 	process.once("SIGTERM", stop);
+	try {
+		const environmentId = config.environmentId ?? (await localEnvironmentId());
+		if (!config.environmentId) {
+			const legacyOrigin = hasLegacyQueue(config.origin)
+				? config.origin
+				: undefined;
+			config = { ...config, environmentId, legacyOrigin };
+			if (legacyOrigin) {
+				let warned = false;
+				while (
+					!(await verifyReadSession(config).then(
+						() => true,
+						() => false,
+					))
+				) {
+					if (!warned)
+						console.error(
+							"正在等待 T3 验证旧版队列。若授权已失效，请重新运行 configure。",
+						);
+					warned = true;
+					if (controller.signal.aborted) return;
+					await sleep(1000, undefined, { signal: controller.signal }).catch(
+						() => {},
+					);
+					if (controller.signal.aborted) return;
+				}
+			}
+			bindLegacyConfig(config, revision);
+		}
+		await runQueue(config, environmentId, revision, controller.signal);
+	} finally {
+		process.off("SIGINT", stop);
+		process.off("SIGTERM", stop);
+	}
+}
+
+async function runQueue(
+	config: Config,
+	environmentId: string,
+	revision: number,
+	signal: AbortSignal,
+) {
 	const queue = new ReminderStore(
-		join(dataDirectory(), "reminders.sqlite3"),
-		config.origin,
+		queuePath(),
+		environmentKey(environmentId),
 		Date.now(),
 		revision,
+		config.legacyOrigin,
 	);
 	const runs = runRules(config),
 		requests = requestRules(config);
@@ -56,11 +111,9 @@ async function runWithLock(config: Config, revision: number) {
 					config.slackWebhook,
 					`会话 ${shortId(item.threadId)} ${item.label}`,
 				),
-			signal: controller.signal,
+			signal,
 		});
 	} finally {
 		queue.close();
-		process.off("SIGINT", stop);
-		process.off("SIGTERM", stop);
 	}
 }

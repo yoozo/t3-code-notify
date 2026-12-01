@@ -11,10 +11,14 @@ import {
 } from "../config.js";
 import {
 	localOrigin,
+	localEnvironmentId,
 	issuePair,
 	stateSession,
 	eventsSession,
 } from "../t3/host.js";
+
+import { verifyReadSession } from "../t3/client.js";
+import { hasLegacyQueue } from "../storage/reminders.js";
 
 const inputSchema = settingsSchema.extend({
 	stateSession: stateSession.optional(),
@@ -125,7 +129,46 @@ export async function configure(db: DatabaseSync, stdin: boolean) {
 		} else {
 			credentials = await issuePair(base.origin, created);
 		}
-		const config = configSchema.safeParse({ ...credentials, ...base });
+		const environmentId = await localEnvironmentId();
+		if (
+			reuse &&
+			previous.config?.environmentId &&
+			previous.config.environmentId !== environmentId
+		)
+			throw new CliError(
+				"本机 T3 环境已改变，请重新签发或导入该环境的只读凭据。",
+			);
+		let legacyOrigin =
+			previous.config?.environmentId === environmentId
+				? previous.config.legacyOrigin
+				: undefined;
+		if (
+			previous.config &&
+			!previous.config.environmentId &&
+			hasLegacyQueue(previous.config.origin)
+		) {
+			const old = previous.config;
+			if (
+				(old.origin === base.origin ||
+					old.stateToken === credentials.stateToken) &&
+				(await verifyReadSession({
+					...old,
+					origin: base.origin,
+					environmentId,
+				}).then(
+					() => true,
+					() => false,
+				))
+			)
+				legacyOrigin = old.origin;
+			else console.error("旧版队列的环境身份无法核实，已保留原数据。");
+		}
+		const config = configSchema.safeParse({
+			...credentials,
+			...base,
+			environmentId,
+			legacyOrigin,
+		});
 		if (!config.success)
 			throw new CliError("凭据无效，两路授权需使用不同的只读凭据。");
 		save(db, config.data, previous.revision);

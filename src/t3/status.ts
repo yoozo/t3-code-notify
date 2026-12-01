@@ -3,10 +3,9 @@ import { CliError, type Config } from "../config.js";
 
 import {
 	checkExpiry,
-	denied,
 	extension,
 	incompatible,
-	json,
+	verifyReadSession,
 	pageSchema,
 	readShell,
 	readThread,
@@ -18,20 +17,7 @@ const events = [
 	"thread.input_resolved",
 ];
 async function state(config: Config) {
-	checkExpiry(config.stateExpiresAt);
-	const session = z
-		.object({
-			authenticated: z.boolean(),
-			permissions: z.array(z.string()).optional(),
-			scopes: z.array(z.string()).optional(),
-			expiresAt: z.iso.datetime().optional(),
-		})
-		.parse(await json(`${config.origin}/api/auth/session`, config.stateToken));
-	if (!session.authenticated) throw new CliError(denied);
-	const permissions = session.permissions ?? session.scopes;
-	if (permissions?.length !== 1 || permissions[0] !== "orchestration:read")
-		throw new CliError("需要仅含 orchestration:read 的只读授权。");
-	checkExpiry(session.expiresAt);
+	await verifyReadSession(config);
 	const shell = await readShell(config);
 	const first = shell.threads[0] ?? shell.archivedThreads[0];
 	if (!first) return "已连接，尚无线程验证详情";
