@@ -44,6 +44,20 @@ function checkExpiry(expiresAt?: string) {
 	if (expiresAt && Date.parse(expiresAt) <= Date.now())
 		throw new CliError("授权已过期，请重新运行 configure。");
 }
+function readState(config: Config, path: string) {
+	return json(`${config.origin}/api/orchestration/${path}`, config.stateToken, {
+		headers: { "x-t3-orchestration-protocol": "2" },
+	});
+}
+export async function readFullThread(
+	config: Config,
+	threadId: string,
+): Promise<unknown> {
+	if (!threadId || threadId === "." || threadId === "..")
+		throw new CliError(incompatible);
+	checkExpiry(config.stateExpiresAt);
+	return readState(config, `threads/${encodeURIComponent(threadId)}`);
+}
 async function state(config: Config) {
 	checkExpiry(config.stateExpiresAt);
 	const session = z
@@ -59,17 +73,12 @@ async function state(config: Config) {
 	if (permissions?.length !== 1 || permissions[0] !== "orchestration:read")
 		throw new CliError("需要仅含 orchestration:read 的只读授权。");
 	checkExpiry(session.expiresAt);
-	const read = (path: string) =>
-		json(`${config.origin}/api/orchestration/${path}`, config.stateToken, {
-			headers: { "x-t3-orchestration-protocol": "2" },
-		});
 	const thread = z.object({ id: z.string().min(1) });
 	const shell = z
 		.object({ threads: z.array(thread), archivedThreads: z.array(thread) })
-		.parse(await read("shell"));
+		.parse(await readState(config, "shell"));
 	const first = shell.threads[0] ?? shell.archivedThreads[0];
 	if (!first) return "已连接，尚无线程验证详情";
-	if (first.id === "." || first.id === "..") throw new CliError(incompatible);
 	const detail = z.object({
 		projection: z.object({
 			thread: z.object({ id: z.literal(first.id) }),
@@ -77,7 +86,7 @@ async function state(config: Config) {
 			runtimeRequests: z.array(z.unknown()),
 		}),
 	});
-	detail.parse(await read(`threads/${encodeURIComponent(first.id)}`));
+	detail.parse(await readFullThread(config, first.id));
 	return "已连接，可读取会话与请求状态";
 }
 async function eventSource(config: Config) {
