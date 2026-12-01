@@ -81,6 +81,7 @@ export function sendSlack(webhook: string, text: string): Promise<Delivery> {
             "ENOTFOUND",
             "EAI_AGAIN",
             "ECONNREFUSED",
+            "ECONNRESET",
             "ENETUNREACH",
             "EHOSTUNREACH",
           ].includes(err.code ?? ""));

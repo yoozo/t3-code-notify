@@ -1,3 +1,4 @@
+import { requestEvents } from "../t3/events.js";
 import type { Config } from "../config.js";
 import { readFullThread } from "../t3/client.js";
 import { parseRequestEvent, recheckRequest } from "../t3/requests.js";
@@ -28,7 +29,7 @@ export function requestReminder(
 export function requestRules(config: Config): Rules {
   return {
     kind: "request",
-    events: ["thread.needs_input", "thread.input_resolved"],
+    events: requestEvents,
     decode(name, occurrence) {
       const data = parseRequestEvent(occurrence);
       if (!data || data.type !== name) return;

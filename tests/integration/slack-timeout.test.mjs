@@ -5,11 +5,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { TLSSocket } from "node:tls";
 import test from "node:test";
 
-test("connection and request timeouts retry only before the socket connects", async (t) => {
+test("timeouts and connection resets retry only before the TLS handshake completes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sendSlack } = await import("../../dist/channels/slack.js");
   for (const stage of ["connecting", "tcp-connected", "tls-connected"]) {
-    for (const deadline of [false, true]) {
+    for (const code of ["ETIMEDOUT", "ECONNRESET", null]) {
       const req = new EventEmitter();
       req.destroy = (error) => {
         req.emit("error", error);
@@ -23,8 +23,7 @@ test("connection and request timeouts retry only before the socket connects", as
         req.emit("socket", socket);
         if (stage !== "connecting") socket.emit("connect");
         if (stage === "tls-connected") socket.emit("secureConnect");
-        if (!deadline)
-          req.destroy(Object.assign(new Error(), { code: "ETIMEDOUT" }));
+        if (code) req.destroy(Object.assign(new Error(), { code }));
       };
       const mock = t.mock.method(https, "request", () => req);
       syncBuiltinESMExports();

@@ -43,6 +43,18 @@ t3-code-notify run
 
 从 SQLite 版升级时，先停止旧版前台或后台进程，再安装新版并运行一次 `configure`。新版不读取或删除旧数据库，旧版排队的提醒不会迁移。
 
+### Windows 首次配置
+
+如果 T3 提供的是 `t3.cmd`，可在 PowerShell 中手动签发两份凭据。下面使用默认 T3 数据目录；如果设置了 `T3CODE_HOME`，请使用同一个目录。
+
+```powershell
+$t3Dir = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $HOME '.t3' }
+t3.cmd auth session issue --base-dir $t3Dir --scope orchestration:read --ttl 30d --label notify-state --json
+t3.cmd auth session issue --base-dir $t3Dir --scope orchestration:read --ttl 30d --label notify-events --subject mcp-client --json
+```
+
+在自己的终端运行 `t3-code-notify configure`，在自动签发提示处选择否。按顺序粘贴两份单行 JSON（普通只读、MCP 事件），然后运行 `t3-code-notify status` 检查连接。这两份输出包含凭据，请勿转发。
+
 ## macOS 登录后在后台运行
 
 在运行 T3 的 Mac 上，用平时运行 T3 的用户登录桌面，完成上面的安装和配置。如果前台的 `run` 还在运行，先按 Ctrl+C。然后在同一用户的终端执行：
@@ -76,6 +88,8 @@ npm uninstall --global t3-code-notify
 使用自定义 prefix 安装时，卸载也要传入相同的 `--prefix`。卸载会移除命令，保留用户数据，方便重装。要彻底清理，可先在 T3 授权管理中撤销两份会话，按需在 Slack 撤销专用 webhook，再删除 `T3_NOTIFY_DATA_DIR` 指定的专用目录或默认用户数据目录中的 `t3-code-notify` 数据。macOS 默认目录为 `~/Library/Application Support/t3-code-notify`，Linux 为 `${XDG_DATA_HOME:-$HOME/.local/share}/t3-code-notify`。
 
 ## 本地验证
+
+开发时在仓库根目录运行 `npm ci`。首次使用先运行 `npm run configure` 完成配置，然后运行 `npm run dev` 启动前台监听。两个命令都会先编译当前源码。按 Ctrl+C 停止；修改源码后重新运行即可。
 
 在开发仓库运行 `npm ci` 后，照常用 `git add` 选择要提交的改动。提交时，Lefthook 调用 Biome 整理暂存的源码、测试、JSON、Markdown 和 YAML，并将格式化结果放进本次提交。同一文件中尚未暂存的修改会保留在工作区。格式化失败时提交会停下，修正并重新暂存后即可再提交。如果 npm 跳过了安装脚本，在仓库根目录运行一次 `npm exec -- lefthook install`。
 

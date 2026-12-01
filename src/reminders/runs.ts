@@ -1,3 +1,4 @@
+import { runEvents } from "../t3/events.js";
 import type { Config } from "../config.js";
 import {
   parseRunEvent,
@@ -22,7 +23,7 @@ export function runReminder(run: SettledRun, delaySeconds: number): Change {
 export function runRules(config: Config): Rules {
   return {
     kind: "run",
-    events: ["thread.run_settled"],
+    events: runEvents,
     decode(_name, occurrence) {
       const run = parseRunEvent(occurrence);
       if (run) return runReminder(run, config.resultDelaySeconds);

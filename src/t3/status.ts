@@ -1,3 +1,4 @@
+import { runEvents, requestEvents } from "./events.js";
 import { z } from "zod";
 import { CliError, type Config } from "../config.js";
 
@@ -11,11 +12,6 @@ import {
   readThread,
   rpc,
 } from "./client.js";
-const events = [
-  "thread.run_settled",
-  "thread.needs_input",
-  "thread.input_resolved",
-];
 async function state(config: Config) {
   await verifyReadSession(config);
   const shell = await readShell(config);
@@ -39,7 +35,7 @@ async function eventSource(config: Config) {
       ),
     })
     .parse(await rpc(config, "events/list"));
-  for (const name of events) {
+  for (const name of [...runEvents, ...requestEvents]) {
     if (
       !listing.events.some(
         (e) => e.name === name && e.delivery.includes("poll"),

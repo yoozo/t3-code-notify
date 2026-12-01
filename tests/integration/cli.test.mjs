@@ -576,7 +576,7 @@ test("run waits for each round and only sends the still unread result", async (t
   }
 });
 
-test("run keeps a missing thread pending until a matching snapshot proves it unread", async (t) => {
+test("run falls back when shell fails and waits until a matching thread snapshot proves it unread", async (t) => {
   const run = await fixture(t);
   let child,
     reads = 0;
@@ -614,12 +614,7 @@ test("run keeps a missing thread pending until a matching snapshot proves it unr
         }),
       );
     } else if (req.url === "/api/orchestration/shell") {
-      res.end(
-        JSON.stringify({
-          threads: [{ id: "other", lastVisitedAt: "2020-01-01T00:00:00Z" }],
-          archivedThreads: [],
-        }),
-      );
+      res.writeHead(503).end();
     } else {
       if (req.url.endsWith("/threads/other")) {
         res.end(

@@ -52,6 +52,7 @@ function worker() {
 }
 
 test("429 pauses the channel and the next POST waits for Retry-After and a fresh check", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
   const times = [];
   let checks = 0;
   await receiver(t, (req, res) => {
@@ -66,6 +67,11 @@ test("429 pauses the channel and the next POST waits for Retry-After and a fresh
     return "send";
   };
   await start(check, (s) => s.abort());
+  t.mock.timers.tick(1999);
+  await start(check, undefined, 15);
+  assert.equal(checks, 1);
+  assert.equal(times.length, 1);
+  t.mock.timers.tick(1);
   await start(check, (s) => s.abort());
   assert.equal(checks, 2);
   assert.equal(times.length, 2);
