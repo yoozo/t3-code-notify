@@ -1,6 +1,34 @@
 # t3-code-notify
 
-为多设备使用 T3 Code 的用户提供延迟提醒。目前处于开发起点，本版本包含 TypeScript CLI 目录骨架和需求文档。
+第一阶段提供主机端命令行配置、T3 双路只读连接检查和 Slack 手动测试。目标为 T3 Code v0.1.13、Node.js 24。延迟提醒及后台运行仍在规划中。
+
+## 从源码安装
+
+安装 Node.js 24，在仓库目录运行以下命令构建并安装本地包。开发者可用 Volta 固定版本。
+
+```sh
+npm ci
+npm pack
+npm install -g ./t3-code-notify-0.0.0.tgz
+```
+
+也可以用 `npm run build` 后的 `node dist/main.js` 代替下列命令的 `t3-code-notify`。
+
+```sh
+t3-code-notify configure
+t3-code-notify status
+t3-code-notify test slack
+```
+
+- **configure** 会提示输入本机 T3 地址、Slack Incoming Webhook 和两个等待时间，秘密输入已遮盖。默认从当前 T3 数据目录发现地址，并可选择调用本机 T3 CLI 签发两份 30 天的只读凭据，或手动输入普通只读凭据及 MCP 客户端只读凭据。两者均应仅有 orchestration:read。修改主机地址、凭据失效或到期时重新配置；需要撤销旧会话时在 T3 授权管理里操作。
+- **status** 分别验证普通只读接口和 MCP 的三种事件轮询能力。T3 离线、授权失败、缺少协议能力会返回非零退出码。空环境会提示尚无线程可供详情验证。配置和检查都不会向 Slack 发消息。
+- **test slack** 会向已保存的频道发送一次固定的测试消息。Slack 确认收件时退出码为 0，确定未发出或被明确拒收为 2，结果不明为 3。回执不明时请先查看频道。
+- 配置保存在当前用户的平台数据目录下，通过 SQLite 原子写入。凭据以明文保存，依靠用户目录权限保护。可用 T3_NOTIFY_DATA_DIR 指定私有数据目录。T3CODE_HOME 和 T3_CLI_PATH 可分别指定 T3 数据目录与本机 CLI 路径。
+- 自动化配置使用 `configure --stdin` 读取一份 JSON，必填 origin、slackWebhook。可选 stateToken、eventsToken（两者成对提供），以及 resultDelaySeconds、inputDelaySeconds（默认 300、60）。不要将凭据写进命令参数或共享文件。省略两份 token 即请求本机签发，要求地址与 T3CODE_HOME 的运行记录一致。
+
+## 本地验证
+
+运行 `npm run typecheck`、`npm run lint`、`npm run format:check` 和 `npm test`。集成测试使用隔离的数据目录、模拟 T3 和本地 Slack 接收端。
 
 ## 延迟提醒需求草案
 
