@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { CliError, currentConfig } from "./config.js";
-import { testSlack } from "./channels/slack.js";
-import { status } from "./t3/status.js";
+import { runSlackTest } from "./cli/test-slack.js";
+import { showStatus } from "./cli/status.js";
 import { configure } from "./cli/configure.js";
 
 import {
@@ -13,10 +13,10 @@ import {
 } from "./autostart/launch-agent.js";
 import { run } from "./cli/run.js";
 
-function configured() {
-  const settings = currentConfig();
-  if (!settings.config) throw new CliError("尚未配置，请先运行 configure。");
-  return { config: settings.config, revision: settings.revision };
+function requireConfig() {
+  const { config } = currentConfig();
+  if (!config) throw new CliError("尚未配置，请先运行 configure。");
+  return config;
 }
 
 async function main() {
@@ -35,25 +35,12 @@ async function main() {
   cli
     .command("run")
     .description("在前台运行提醒")
-    .action(async () => {
-      await run(configured().config);
-    });
+    .action(() => run(requireConfig()));
   cli
     .command("status")
     .description("查看 T3 连接和提醒状态")
     .action(async () => {
-      const settings = configured();
-      const { config } = settings;
-      console.log(
-        "T3",
-        config.origin,
-        "· 等待秒数（结果/请求）",
-        config.resultDelaySeconds,
-        "/",
-        config.inputDelaySeconds,
-      );
-      if (await status(config)) process.exitCode = 1;
-      console.log(serviceStatus());
+      process.exitCode = await showStatus(requireConfig());
     });
   cli
     .command("test")
@@ -61,15 +48,7 @@ async function main() {
     .command("slack")
     .description("发送 Slack 测试消息")
     .action(async () => {
-      const delivery = await testSlack(configured().config.slackWebhook);
-      if (delivery === "confirmed") console.log("Slack 已确认收到测试消息。");
-      else if (delivery === "rejected") {
-        console.error("确定未发出，请检查网络、频道或 Webhook 配置后再试。");
-        process.exitCode = 2;
-      } else {
-        console.error("可能已送达，已停止重发。请检查 Slack 频道。");
-        process.exitCode = 3;
-      }
+      process.exitCode = await runSlackTest(requireConfig());
     });
   const service = cli
     .command("service")
@@ -79,7 +58,7 @@ async function main() {
     .command("enable")
     .description("启用后台提醒")
     .action(() => {
-      configured();
+      requireConfig();
       enable();
     });
   service

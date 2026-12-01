@@ -1085,9 +1085,11 @@ test("service status distinguishes login registration and a running job", async 
 });
 
 test("service disable stops the job, removes autostart and can be repeated", async (t) => {
-  const run = await fixture(t);
+  const dir = await mkdtemp(join(tmpdir(), "notify-disable-"));
+  const run = await fixture(t, dir);
   await run(["configure", "--stdin"], settings);
-  await run(["service", "enable"]);
+  assert.equal((await run(["service", "enable"])).code, 0);
+  await rm(join(dir, "config.json"));
   for (let i = 0; i < 2; i++) {
     const stopped = await run(["service", "disable"]);
     assert.equal(stopped.code, 0, stopped.output);
