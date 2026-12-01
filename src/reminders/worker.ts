@@ -14,7 +14,7 @@ export type Change = { add: Reminder } | { cancel: ItemId };
 export type Decision = "send" | "cancel" | "wait";
 export interface Rules {
 	events: readonly string[];
-	decode(name: string, occurrence: unknown): Change[];
+	decode(name: string, occurrence: unknown): Change | undefined;
 	check(item: Reminder): Promise<Decision>;
 	kind: ItemId["kind"];
 }
@@ -53,16 +53,20 @@ export async function work(options: {
 				try {
 					const previous = queue.cursor(stream.name);
 					const page = await options.poll(stream.name, previous);
-					const changes = page.events.flatMap((e) =>
-						stream.rule.decode(stream.name, e),
-					);
+					const changes: Change[] = [];
+					let rescan = page.truncated || stream.offline;
+					for (const occurrence of page.events) {
+						const change = stream.rule.decode(stream.name, occurrence);
+						if (change) changes.push(change);
+						else rescan = true;
+					}
 					if (
 						!queue.applyPage(
 							stream.name,
 							previous,
 							page.cursor,
 							changes,
-							page.truncated || stream.offline,
+							rescan,
 						)
 					)
 						continue;

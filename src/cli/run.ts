@@ -49,7 +49,7 @@ async function runWithLock(config: Config, revision: number) {
 		await work({
 			rules: [runs, requests],
 			queue,
-			recover: recovery(config, queue, runs, requests),
+			recover: recovery(config, queue),
 			poll: (name, cursor) => poll(config, name, cursor),
 			send: (item) =>
 				sendSlack(

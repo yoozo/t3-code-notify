@@ -8,6 +8,9 @@ const needsInput = z.object({
 	occurredAt: z.iso.datetime({ offset: true }),
 });
 const terminal = z.enum(["resolved", "expired", "cancelled"]);
+export function isTerminalRequestStatus(status: unknown) {
+	return terminal.safeParse(status).success;
+}
 const inputResolved = needsInput.extend({
 	type: z.literal("thread.input_resolved"),
 	resolution: terminal,
@@ -48,5 +51,5 @@ export async function recheckRequest(
 	if (matches.length !== 1) return "unknown";
 	const status = matches[0].status;
 	if (status === "pending") return "pending";
-	return terminal.safeParse(status).success ? "terminal" : "unknown";
+	return isTerminalRequestStatus(status) ? "terminal" : "unknown";
 }

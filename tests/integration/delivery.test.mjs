@@ -41,7 +41,7 @@ async function worker(t) {
 		try {
 			await work({
 				queue,
-				rules: [{ kind: "run", events: [], check, decode: () => [] }],
+				rules: [{ kind: "run", events: [], check, decode: () => undefined }],
 				recover: async () => true,
 				signal: stop.signal,
 				send: async () => {
