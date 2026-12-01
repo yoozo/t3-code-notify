@@ -129,6 +129,7 @@ export async function readThread(config: Config, threadId: string) {
 		.parse(await readFullThread(config, threadId));
 	return projection;
 }
+export const eventFilter = { includeSubagentChildren: true } as const;
 export async function poll(
 	config: Config,
 	name: string,
@@ -139,7 +140,7 @@ export async function poll(
 		await rpc(config, "events/poll", {
 			name,
 			cursor,
-			arguments: { includeSubagentChildren: true },
+			arguments: eventFilter,
 		}),
 	);
 }
