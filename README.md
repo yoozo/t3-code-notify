@@ -2,17 +2,30 @@
 
 第一阶段提供主机端命令行配置、T3 双路只读连接检查和 Slack 手动测试。目标为 T3 Code v0.1.13、Node.js 24。延迟提醒及后台运行仍在规划中。
 
-## 从源码安装
+## 安装与验证
 
-安装 Node.js 24，在仓库目录运行以下命令构建并安装本地包。开发者可用 Volta 固定版本。
+在运行 T3 Code 的主机上准备 Node.js 24 和 npm。配置通知时还需要已启动的 T3 Code v0.1.13 和一个 Slack Incoming Webhook。普通用户无需安装 Volta。
+
+**从本地源码安装（当前可验证）**。在包含本功能的 checkout 中运行：
 
 ```sh
 npm ci
 npm pack
-npm install -g ./t3-code-notify-0.0.0.tgz
+npm install --global ./t3-code-notify-0.0.0.tgz
+t3-code-notify --help
 ```
 
-也可以用 `npm run build` 后的 `node dist/main.js` 代替下列命令的 `t3-code-notify`。
+帮助应列出 `configure`、`status` 和 `test slack`。若终端找不到命令，在 macOS 或 Linux 上检查 `$(npm prefix -g)/bin` 是否在 PATH 中。
+
+**从 GitHub 安装（提交推送后可用）**。本功能尚未发布到 npm。待包含该功能的提交可在 GitHub 上访问后，可在一个空目录用 Git、Node.js 24 和 npm 打包该提交，再全局安装。把占位符换成该提交的完整 SHA，并使用 npm pack 输出的文件名：
+
+```sh
+npm pack 'git+https://github.com/yoozo/t3-code-notify.git#<完整提交SHA>'
+npm install --global ./t3-code-notify-0.0.0.tgz
+t3-code-notify --help
+```
+
+## 首次配置
 
 ```sh
 t3-code-notify configure
@@ -26,9 +39,17 @@ t3-code-notify test slack
 - 配置保存在当前用户的平台数据目录下，通过 SQLite 原子写入。凭据以明文保存，依靠用户目录权限保护。可用 T3_NOTIFY_DATA_DIR 指定私有数据目录。T3CODE_HOME 和 T3_CLI_PATH 可分别指定 T3 数据目录与本机 CLI 路径。
 - 自动化配置使用 `configure --stdin` 读取一份 JSON，必填 origin、slackWebhook。可选 stateSession、eventsSession（成对提供普通及 MCP 只读签发 JSON，保留 sessionId、token、subject、scopes、expiresAt），以及 resultDelaySeconds、inputDelaySeconds（默认 300、60）。不要将凭据写进命令参数或共享文件。省略两份签发记录 即请求本机签发，要求地址与 T3CODE_HOME 的运行记录一致。
 
+## 卸载
+
+```sh
+npm uninstall --global t3-code-notify
+```
+
+使用自定义 prefix 安装时，卸载也要传入相同的 `--prefix`。卸载会移除命令，保留用户数据，方便重装。要彻底清理，可先在 T3 授权管理中撤销两份会话，按需在 Slack 撤销专用 webhook，再删除 `T3_NOTIFY_DATA_DIR` 指定的专用目录或默认用户数据目录中的 `t3-code-notify` 数据。macOS 默认目录为 `~/Library/Application Support/t3-code-notify`，Linux 为 `${XDG_DATA_HOME:-$HOME/.local/share}/t3-code-notify`。
+
 ## 本地验证
 
-运行 `npm run typecheck`、`npm run lint`、`npm run format:check` 和 `npm test`。集成测试使用隔离的数据目录、模拟 T3 和本地 Slack 接收端。
+运行 `npm run typecheck`、`npm run lint`、`npm run format:check` 和 `npm test`。集成测试使用隔离的数据目录、模拟 T3 和本地 Slack 接收端。开发者在 macOS 或 Linux 可运行 `npm run test:install`，分别用本地 Git 的已提交 HEAD 和当前源码生成的 tarball 安装到两个空 prefix，在仓库外调用命令并卸载。
 
 ## 延迟提醒需求草案
 
