@@ -53,3 +53,16 @@ npm uninstall -g @yoozo/t3-reminder
 ```
 
 本机配置会保留，方便以后重装。
+
+## 发布到 npm
+
+首次启用时，在 npm 的包设置里添加 GitHub Actions 为 Trusted Publisher。用户填 `yoozo`，仓库填 `t3-code-notify`，Workflow filename 填 `publish.yml`，并允许 `npm publish`。[npm 配置说明](https://docs.npmjs.com/trusted-publishers/)
+
+在要发布的提交上打一个三段数字的版本 tag，例如 `0.1.1`，再把分支和 tag 一起推送。
+
+```sh
+git tag 0.1.1
+git push origin HEAD 0.1.1
+```
+
+GitHub Actions 会先跑完现有检查，再以 tag 为版本号发布 `@yoozo/t3-reminder`。每次发布请递增版本号。

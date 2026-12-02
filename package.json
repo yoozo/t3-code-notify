@@ -1,6 +1,10 @@
 {
   "name": "@yoozo/t3-reminder",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoozo/t3-code-notify.git"
+  },
   "type": "module",
   "engines": {
     "node": "24.x"

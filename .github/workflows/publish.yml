@@ -1,0 +1,33 @@
+name: Publish CLI to npm
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      # Semantic versions disallow leading zeroes.
+      - "!0[0-9]+.[0-9]+.[0-9]+"
+      - "![0-9]+.0[0-9]+.[0-9]+"
+      - "![0-9]+.[0-9]+.0[0-9]+"
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.created && !github.event.deleted
+    uses: ./.github/workflows/check.yml
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm version "$GITHUB_REF_NAME" --no-git-tag-version --allow-same-version --ignore-scripts
+      - run: npm ci
+      - run: npm publish --access public
