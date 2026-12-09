@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { rethrowAuthorization } from "../config.js";
 
 const needsInput = z.object({
   type: z.literal("thread.needs_input"),
@@ -24,6 +25,36 @@ export function parseRequestEvent(value: unknown) {
   return parsed.success ? parsed.data.data : undefined;
 }
 
+const projectedRequest = z.object({
+  id: z.string().min(1),
+  status: z.string(),
+  kind: z.string().optional(),
+  createdAt: z.iso.datetime({ offset: true }).optional(),
+});
+export function parseProjectedRequest(threadId: string, value: unknown) {
+  const parsed = projectedRequest.safeParse(value);
+  if (!parsed.success) return;
+  const { id, status, kind, createdAt } = parsed.data;
+  if (isTerminalRequestStatus(status)) return { terminalId: id };
+  const category: "approval" | "user_input" | undefined =
+    kind === "user_input" || kind === "mcp-elicitation"
+      ? "user_input"
+      : ["command", "file-read", "file-change", "permission"].includes(
+            kind ?? "",
+          )
+        ? "approval"
+        : undefined;
+  if (status === "pending" && createdAt && category)
+    return {
+      pending: {
+        threadId,
+        requestId: id,
+        occurredAt: createdAt,
+        kind: category,
+      } as const,
+    };
+}
+
 const fullThread = z.object({
   projection: z.object({
     thread: z.object({ id: z.string() }),
@@ -39,7 +70,8 @@ export async function recheckRequest(
   let snapshot: unknown;
   try {
     snapshot = await readFullThread(threadId);
-  } catch {
+  } catch (error) {
+    rethrowAuthorization(error);
     return "unknown";
   }
   const parsed = fullThread.safeParse(snapshot);

@@ -44,6 +44,14 @@ t3-reminder service status
 
 如果以前用旧命令启用过后台服务，升级前先运行 `t3-code-notify service disable`，再运行 `npm uninstall -g t3-code-notify`。安装新包后，用 `t3-reminder service enable` 恢复后台提醒。新版沿用原配置和通知模板。
 
+## 授权到期或失效
+
+自动签发的 T3 只读授权有效期为 30 天。任一授权到期，或 T3 拒绝授权时，程序暂停普通提醒，终端提示重新配置，并尝试向 Slack 发出一次告警。`status` 会显示暂停或授权错误；后台进程仍在不代表提醒可正常发送。
+
+重新运行 `t3-reminder configure` 并签发新授权；如果提示沿用原授权，选择不沿用。然后重启前台 `run`，或依次运行 `service disable`、`service enable`。暂停期间的旧事项不会在重启后补发。
+
+授权告警的去重记录跨进程保留。回执不明或发送中崩溃时不重发，以避免重复打扰；确定未发出或被限流时才重试。Slack 告警可能漏发，可用 `status` 主动检查授权。
+
 ## 卸载
 
 先停止前台监听或关闭已启用的后台服务，再运行：
@@ -66,3 +74,9 @@ git push origin HEAD 0.1.1
 ```
 
 GitHub Actions 会先跑完现有检查，再以 tag 为版本号发布 `@yoozo/t3-reminder`。每次发布请递增版本号。
+
+## 参与开发与许可证
+
+从源码安装、调试和运行检查见[贡献指南](CONTRIBUTING.md)。[当前规格](docs/specs/reminders.md)说明功能边界，[平台验证](docs/validation.md)区分自动检查与真实环境验收。
+
+项目采用 [MIT 许可证](LICENSE)。

@@ -1,6 +1,8 @@
 {
   "name": "@yoozo/t3-reminder",
   "version": "0.1.0",
+  "description": "Delayed Slack reminders for unread T3 Code replies and pending requests",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yoozo/t3-code-notify.git"
@@ -39,12 +41,15 @@
   "scripts": {
     "dev": "node --import tsx src/main.ts run",
     "configure": "node --import tsx src/main.ts configure",
-    "build": "tsc",
+    "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "prepare": "npm run build",
-    "test": "npm run build && node --test tests/integration/*.test.mjs",
-    "test:install": "sh scripts/test-install.sh",
-    "lint": "biome lint src tests",
+    "test": "npm run build && node --test \"src/**/*.test.mjs\" \"tests/integration/*.test.mjs\"",
+    "test:unit": "npm run build && node --test \"src/**/*.test.mjs\"",
+    "test:integration": "npm run build && node --test \"tests/integration/*.test.mjs\"",
+    "test:install": "node scripts/test-install.mjs",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
+    "lint": "biome lint src tests scripts",
     "format": "biome format --write .",
     "format:check": "biome format ."
   },

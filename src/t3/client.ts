@@ -1,6 +1,11 @@
 import { getStreamAsBuffer, MaxBufferError } from "get-stream";
 import { z } from "zod";
-import { CliError, type Config } from "../config.js";
+import {
+  AuthorizationError,
+  CliError,
+  rethrowAuthorization,
+  type Config,
+} from "../config.js";
 
 import { requireLiveHost } from "./host.js";
 const version = "2026-07-28";
@@ -26,7 +31,8 @@ export async function json(
     !res.headers.get("content-type")?.toLowerCase().includes("application/json")
   ) {
     await res.body?.cancel();
-    if (res.status === 401 || res.status === 403) throw new CliError(denied);
+    if (res.status === 401 || res.status === 403)
+      throw new AuthorizationError(denied);
     throw new CliError(
       res.ok ? incompatible : `读取失败，HTTP ${res.status}。`,
     );
@@ -45,7 +51,11 @@ export async function json(
 }
 export function checkExpiry(expiresAt?: string) {
   if (expiresAt && Date.parse(expiresAt) <= Date.now())
-    throw new CliError("授权已过期，请重新运行 configure。");
+    throw new AuthorizationError("授权已过期，请重新运行 configure。");
+}
+export function checkAuthorization(config: Config) {
+  checkExpiry(config.stateExpiresAt);
+  checkExpiry(config.eventsExpiresAt);
 }
 export async function rpc(
   config: Config,
@@ -154,8 +164,10 @@ export async function readNoticeLocation(
   runId?: string,
 ) {
   const [shell, detail] = await Promise.all([
-    readShell(config).catch(() => undefined),
-    runId ? readThread(config, threadId).catch(() => undefined) : undefined,
+    readShell(config).catch(rethrowAuthorization),
+    runId
+      ? readThread(config, threadId).catch(rethrowAuthorization)
+      : undefined,
   ]);
   const thread =
     shell?.threads.find((t) => t.id === threadId) ??
@@ -230,9 +242,9 @@ export async function verifyReadSession(config: Config) {
       expiresAt: z.iso.datetime().optional(),
     })
     .parse(await json(config, "/api/auth/session", config.stateToken));
-  if (!session.authenticated) throw new CliError(denied);
+  if (!session.authenticated) throw new AuthorizationError(denied);
   const permissions = session.permissions ?? session.scopes;
   if (permissions?.length !== 1 || permissions[0] !== "orchestration:read")
-    throw new CliError("需要仅含 orchestration:read 的只读授权。");
+    throw new AuthorizationError("需要仅含 orchestration:read 的只读授权。");
   checkExpiry(session.expiresAt);
 }

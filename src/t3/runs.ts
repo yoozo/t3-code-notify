@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Config } from "../config.js";
+import { rethrowAuthorization, type Config } from "../config.js";
 import { readShell, readThread } from "./client.js";
 
 const time = z.iso.datetime({ offset: true });
@@ -44,7 +44,7 @@ export function parseProjectedRun(
 }
 
 export async function readLastVisitedAt(config: Config, threadId: string) {
-  const shell = await readShell(config).catch(() => undefined);
+  const shell = await readShell(config).catch(rethrowAuthorization);
   const summary =
     shell?.threads.find((t) => t.id === threadId) ??
     shell?.archivedThreads.find((t) => t.id === threadId);

@@ -8,6 +8,12 @@ import { z } from "zod";
 // Only messages created explicitly for display may reach stdout/stderr.
 export class CliError extends Error {}
 
+export class AuthorizationError extends CliError {}
+
+export function rethrowAuthorization(error: unknown) {
+  if (error instanceof AuthorizationError) throw error;
+}
+
 export const originSchema = z
   .url()
   .refine((value) => {

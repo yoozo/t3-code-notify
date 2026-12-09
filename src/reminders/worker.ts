@@ -2,6 +2,7 @@ import type { ReminderStore } from "../storage/reminders.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Delivery, Notice } from "../channels/channel.js";
 import type { poll } from "../t3/client.js";
+import { rethrowAuthorization } from "../config.js";
 
 export type ItemId = { threadId: string; kind: "run" | "request"; id: string };
 export type Reminder = ItemId & {
@@ -26,6 +27,7 @@ export async function work(options: {
   poll: (name: string, cursor: string | null) => ReturnType<typeof poll>;
   send: (item: QueuedReminder) => Promise<Delivery>;
   signal: AbortSignal;
+  checkAuthorization?: () => void;
 }) {
   const { rules, queue, signal } = options;
   const streams = rules.flatMap((rule) =>
@@ -44,10 +46,13 @@ export async function work(options: {
   let reportedGap = false;
   let nextScan = 0;
   let scannedGeneration = -1;
+  let recoveryError: unknown;
   queue.requestScan();
   queue.wakeOverdue();
   try {
     while (!signal.aborted) {
+      rethrowAuthorization(recoveryError);
+      options.checkAuthorization?.();
       for (const stream of streams) {
         if (signal.aborted || stream.next > Date.now()) continue;
         try {
@@ -75,7 +80,8 @@ export async function work(options: {
           stream.offline = false;
           stream.next =
             Date.now() + (page.hasMore ? 0 : Math.max(1, page.nextPollMs));
-        } catch {
+        } catch (error) {
+          rethrowAuthorization(error);
           stream.offline = true;
           stream.next = Date.now() + retryMs;
         }
@@ -96,6 +102,10 @@ export async function work(options: {
             reportedGap = !complete;
             nextScan = complete ? 0 : Date.now() + retryMs;
           })
+          .catch((error: unknown) => {
+            recoveryError = error;
+            nextScan = Date.now() + retryMs;
+          })
           .finally(() => {
             scan = undefined;
             wakeScheduler();
@@ -104,14 +114,19 @@ export async function work(options: {
       for (const item of queue.due(Date.now())) {
         if (signal.aborted) break;
         const rule = rules.find((r) => r.kind === item.kind);
-        const decision = await rule?.check(item).catch(() => "wait");
+        const decision = await rule?.check(item).catch((error: unknown) => {
+          rethrowAuthorization(error);
+          return "wait" as const;
+        });
         if (signal.aborted) break;
         if (decision === "cancel") queue.finish(item);
         else if (decision === "send") {
+          options.checkAuthorization?.();
           if (!queue.canSend(item, Date.now())) continue;
-          const result = await options
-            .send(item)
-            .catch(() => "unknown" as const);
+          const result = await options.send(item).catch((error: unknown) => {
+            rethrowAuthorization(error);
+            return "unknown" as const;
+          });
           if (typeof result === "object")
             queue.pause(item.channel, result.retryAt);
           else if (result === "rejected") {

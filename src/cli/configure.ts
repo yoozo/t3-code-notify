@@ -52,6 +52,9 @@ async function promptInput(previous: Config | undefined) {
   if (
     previous &&
     previous.origin === origin &&
+    [previous.stateExpiresAt, previous.eventsExpiresAt].every(
+      (time) => !time || Date.parse(time) > Date.now(),
+    ) &&
     (await confirm({ message: "沿用现有 T3 授权？" }))
   )
     return {

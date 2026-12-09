@@ -34,7 +34,7 @@ const settings = {
   slackWebhook: "https://hooks.slack.com/services/T123/B123/PRIVATE-WEBHOOK",
 };
 
-async function fixture(t, directory) {
+async function fixture(t, directory, platform) {
   const dir = directory ?? (await mkdtemp(join(tmpdir(), "notify-test-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const home = join(dir, "host");
@@ -62,9 +62,12 @@ async function fixture(t, directory) {
       ],
       {
         cwd,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
         env: {
           ...process.env,
           HOME: dir,
+          USERPROFILE: dir,
+          ...(platform && { FAKE_PLATFORM: platform }),
           T3_NOTIFY_DATA_DIR: dir,
           T3CODE_HOME: home,
           ...env,
@@ -556,7 +559,7 @@ test("run waits for each round and only sends the still unread result", async (t
     for await (const chunk of req) body += chunk;
     receipts.push({ at: Date.now(), text: JSON.parse(body).text });
     res.end("ok");
-    setTimeout(() => child.kill("SIGTERM"), 150);
+    setTimeout(() => child.send("stop"), 150);
   });
   assert.equal(
     (
@@ -571,7 +574,7 @@ test("run waits for each round and only sends the still unread result", async (t
   const timer = setTimeout(() => child?.kill("SIGKILL"), 8000);
   try {
     const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
-      .pathname;
+      .href;
     const result = await run(
       ["run"],
       undefined,
@@ -672,7 +675,7 @@ test("run falls back when shell fails and waits until a matching thread snapshot
     }
     receipts.push(reads);
     res.end("ok");
-    setTimeout(() => child.kill("SIGTERM"), 50);
+    setTimeout(() => child.send("stop"), 50);
   });
   assert.equal(
     (
@@ -687,7 +690,7 @@ test("run falls back when shell fails and waits until a matching thread snapshot
   const timer = setTimeout(() => child?.kill("SIGKILL"), 6500);
   try {
     const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
-      .pathname;
+      .href;
     const result = await run(
       ["run"],
       undefined,
@@ -795,7 +798,7 @@ test("run cancels one request and sends only its sibling's short reminder after 
     for await (const chunk of req) body += chunk;
     messages.push({ payload: JSON.parse(body), at: Date.now() });
     res.end("ok");
-    setTimeout(() => child.kill("SIGTERM"), 100);
+    setTimeout(() => child.send("stop"), 100);
   });
   const configured = await run(["configure", "--stdin"], {
     ...settings,
@@ -806,7 +809,7 @@ test("run cancels one request and sends only its sibling's short reminder after 
   const timer = setTimeout(() => child?.kill("SIGKILL"), 8000);
   try {
     const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
-      .pathname;
+      .href;
     const result = await run(
       ["run"],
       undefined,
@@ -928,7 +931,7 @@ test("each new run skips pre-start pending requests and results, including the p
       assert.match(competing.output, /已有提醒进程/);
     }
     res.end("ok");
-    setTimeout(() => child?.kill("SIGTERM"), 80);
+    setTimeout(() => child?.send("stop"), 80);
   });
   assert.equal(
     (
@@ -948,7 +951,7 @@ test("each new run skips pre-start pending requests and results, including the p
         ["run"],
         undefined,
         { TEST_RECEIVER: receiver },
-        new URL("../fixtures/slack-loopback.mjs", import.meta.url).pathname,
+        new URL("../fixtures/slack-loopback.mjs", import.meta.url).href,
         (p) => {
           child = p;
         },
@@ -1049,7 +1052,7 @@ for (const gapType of ["截断", "断线重连"])
         texts.push(JSON.parse(body).text);
         res.end("ok");
         setTimeout(() => {
-          child.kill("SIGTERM");
+          child.send("stop");
           slowResponse?.destroy();
         }, 80);
       });
@@ -1072,7 +1075,7 @@ for (const gapType of ["截断", "断线重连"])
           ["run"],
           undefined,
           { TEST_RECEIVER: receiver },
-          new URL("../fixtures/slack-loopback.mjs", import.meta.url).pathname,
+          new URL("../fixtures/slack-loopback.mjs", import.meta.url).href,
           (p) => {
             child = p;
           },
@@ -1086,11 +1089,77 @@ for (const gapType of ["截断", "断线重连"])
     },
   );
 
-test("service enable registers the configured run entry for this login", async (t) => {
+test("expired or revoked credentials pause CLI reminders and alert once across restarts", async (t) => {
   const run = await fixture(t);
+  let alerts = 0;
+  const receiver = await serverFor(t, async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { text } = JSON.parse(body);
+    assert.match(text, /提醒已暂停.*configure/);
+    assert.doesNotMatch(body, /PRIVATE-/);
+    alerts++;
+    res.end("ok");
+  });
+  const origin = await serverFor(t, (_req, res) => {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  const expired = {
+    ...settings,
+    origin,
+    stateSession: {
+      ...settings.stateSession,
+      expiresAt: "2000-01-01T00:00:00Z",
+    },
+  };
+  assert.equal((await run(["configure", "--stdin"], expired)).code, 0);
+  const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
+    .href;
+  async function startPaused() {
+    let child,
+      stopped = false;
+    const timer = setTimeout(() => child?.kill("SIGKILL"), 3000);
+    try {
+      const result = await run(
+        ["run"],
+        undefined,
+        { TEST_RECEIVER: receiver },
+        preload,
+        (p) => {
+          child = p;
+          p.stderr.on("data", (chunk) => {
+            if (!stopped && chunk.toString().includes("提醒已暂停")) {
+              stopped = true;
+              setTimeout(() => p.send("stop"), 200);
+            }
+          });
+        },
+      );
+      assert.equal(result.code, 0, result.output);
+      assert.match(result.output, /提醒已暂停.*configure/);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  await startPaused();
+  assert.equal(alerts, 1);
+  await startPaused();
+  assert.equal(alerts, 1);
+  const paused = await run(["status"]);
+  assert.equal(paused.code, 1);
+  assert.match(paused.output, /提醒已暂停/);
+  // Fresh credentials clear the previous fingerprint; a new 401 must alert again.
+  await run(["configure", "--stdin"], { ...settings, origin });
+  await startPaused();
+  assert.equal(alerts, 2);
+});
+
+test("service enable registers the configured run entry for this login", async (t) => {
+  const run = await fixture(t, undefined, "darwin");
   const home = await mkdtemp(join(tmpdir(), "notify & service-"));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const env = { HOME: home, T3_NOTIFY_DATA_DIR: home };
+  const env = { HOME: home, USERPROFILE: home, T3_NOTIFY_DATA_DIR: home };
   assert.equal((await run(["configure", "--stdin"], settings, env)).code, 0);
   for (let i = 0; i < 2; i++) {
     const enabled = await run(["service", "enable"], undefined, env);
@@ -1112,7 +1181,7 @@ test("service enable registers the configured run entry for this login", async (
 });
 
 test("service status distinguishes login registration and a running job", async (t) => {
-  const run = await fixture(t);
+  const run = await fixture(t, undefined, "darwin");
   const empty = await run(["service", "status"]);
   assert.equal(empty.code, 0, empty.output);
   assert.match(empty.output, /未启用/);
@@ -1125,7 +1194,7 @@ test("service status distinguishes login registration and a running job", async 
 
 test("service disable stops the job, removes autostart and can be repeated", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "notify-disable-"));
-  const run = await fixture(t, dir);
+  const run = await fixture(t, dir, "darwin");
   await run(["configure", "--stdin"], settings);
   assert.equal((await run(["service", "enable"])).code, 0);
   await rm(join(dir, "config.json"));
@@ -1144,7 +1213,7 @@ test("service disable stops the job, removes autostart and can be repeated", asy
 });
 
 test("failed launchctl operations report recoverable status and can be retried", async (t) => {
-  const run = await fixture(t);
+  const run = await fixture(t, undefined, "darwin");
   await run(["configure", "--stdin"], settings);
   const failed = await run(["service", "enable"], undefined, {
     FAIL_LAUNCHCTL: "bootstrap",
