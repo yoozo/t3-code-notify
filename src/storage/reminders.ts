@@ -1,4 +1,15 @@
-import type { Change, ItemId, QueuedReminder } from "../reminders/worker.js";
+import type { Delivery, Notice } from "../channels/channel.js";
+import { nextRetryDelay } from "../retry.js";
+
+type ItemId = { threadId: string; kind: "run" | "request"; id: string };
+export type Reminder = ItemId & {
+  occurredAt: number;
+  dueAt: number;
+  category: Notice["category"];
+};
+type QueuedReminder = Reminder & { channel: string };
+type Pending = { item: QueuedReminder; next: number; retryMs: number };
+export type Change = { add: Reminder } | { cancel: ItemId };
 
 function key(item: ItemId & { channel: string }) {
   return JSON.stringify([item.threadId, item.kind, item.id, item.channel]);
@@ -6,10 +17,7 @@ function key(item: ItemId & { channel: string }) {
 
 export class ReminderStore {
   private cursors = new Map<string, string | null>();
-  private threads = new Map<string, number>();
-  private generation = 0;
-  private discovered = -1;
-  private pending = new Map<string, { item: QueuedReminder; next: number }>();
+  private pending = new Map<string, Pending>();
   private closed = new Set<string>();
   private limits = new Map<string, number>();
   constructor(
@@ -19,71 +27,54 @@ export class ReminderStore {
   cursor(name: string) {
     return this.cursors.get(name) ?? null;
   }
-  private apply(changes: Change[]) {
+  get pendingCount() {
+    return this.pending.size;
+  }
+  apply(changes: Change[]) {
+    let added = false;
     for (const change of changes) {
-      const id = "cancel" in change ? change.cancel : change.add;
-      if (!this.threads.has(id.threadId)) this.threads.set(id.threadId, -1);
+      if ("add" in change && change.add.occurredAt < this.startedAt) continue;
       for (const channel of this.channels) {
+        if (this.limits.get(channel) === Infinity) continue;
         if ("cancel" in change) {
-          this.finish({ ...id, channel });
+          this.finish({ ...change.cancel, channel });
           continue;
         }
         const item = { ...change.add, channel };
         const k = key(item);
-        if (
-          item.occurredAt >= this.startedAt &&
-          !this.closed.has(k) &&
-          !this.pending.has(k)
-        )
-          this.pending.set(k, { item, next: item.dueAt });
+        if (!this.closed.has(k) && !this.pending.has(k)) {
+          this.pending.set(k, { item, next: item.dueAt, retryMs: 0 });
+          added = true;
+        }
       }
     }
+    return added;
   }
   applyPage(
     name: string,
     previous: string | null,
     cursor: string | null,
     changes: Change[],
-    rescan: boolean,
   ) {
     if (this.cursor(name) !== previous) return false;
     this.apply(changes);
     this.cursors.set(name, cursor);
-    if (rescan) this.requestScan();
     return true;
   }
-  requestScan() {
-    this.generation++;
-  }
-  scanState() {
-    return {
-      generation: this.generation,
-      discover: this.discovered !== this.generation,
-    };
-  }
-  recordDiscovery(generation: number, ids: string[]) {
-    for (const id of ids) if (!this.threads.has(id)) this.threads.set(id, -1);
-    this.discovered = generation;
-  }
-  outstanding(generation: number) {
-    return [...this.threads]
-      .filter(([, scan]) => scan < generation)
-      .map(([id]) => id);
-  }
-  recordSnapshot(generation: number, id: string, changes: Change[]) {
-    this.apply(changes);
-    this.threads.set(id, generation);
-  }
   wakeOverdue() {
-    for (const entry of this.pending.values()) entry.next = entry.item.dueAt;
+    for (const entry of this.pending.values()) {
+      entry.next = entry.item.dueAt;
+      entry.retryMs = 0;
+    }
   }
-  private readyAt(entry: { item: QueuedReminder; next: number }) {
+  private readyAt(entry: Pending) {
     return Math.max(entry.next, this.limits.get(entry.item.channel) ?? 0);
   }
   due(now: number) {
-    return [...this.pending.values()]
-      .filter((e) => this.readyAt(e) <= now)
-      .map((e) => e.item);
+    const due: QueuedReminder[] = [];
+    for (const entry of this.pending.values())
+      if (this.readyAt(entry) <= now) due.push(entry.item);
+    return due;
   }
   nextDue() {
     let next = Infinity;
@@ -95,14 +86,29 @@ export class ReminderStore {
     const entry = this.pending.get(key(item));
     return !!entry && this.readyAt(entry) <= now;
   }
-  pause(channel: string, until: number) {
-    this.limits.set(channel, until);
+  settle(
+    item: QueuedReminder,
+    result: Delivery | "wait" | "cancel",
+    now: number,
+  ) {
+    if (typeof result === "object") {
+      this.limits.set(item.channel, result.retryAt);
+    } else if (result === "rejected") {
+      // This channel can only resume in a fresh process with a new queue.
+      this.limits.set(item.channel, Infinity);
+      for (const [id, entry] of this.pending)
+        if (entry.item.channel === item.channel) this.pending.delete(id);
+    } else if (result === "wait" || result === "unavailable") {
+      const entry = this.pending.get(key(item));
+      if (entry) {
+        entry.retryMs = nextRetryDelay(entry.retryMs);
+        entry.next = now + entry.retryMs;
+      }
+    } else {
+      this.finish(item);
+    }
   }
-  defer(item: QueuedReminder, until: number) {
-    const entry = this.pending.get(key(item));
-    if (entry) entry.next = until;
-  }
-  finish(item: ItemId & { channel: string }) {
+  private finish(item: ItemId & { channel: string }) {
     const k = key(item);
     this.pending.delete(k);
     this.closed.add(k);

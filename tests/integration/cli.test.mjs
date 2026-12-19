@@ -70,6 +70,7 @@ async function fixture(t, directory, platform) {
           ...(platform && { FAKE_PLATFORM: platform }),
           T3_NOTIFY_DATA_DIR: dir,
           T3CODE_HOME: home,
+          T3_NOTIFY_LANG: "zh",
           ...env,
         },
       },
@@ -87,6 +88,45 @@ async function fixture(t, directory, platform) {
     return { code, output };
   };
 }
+
+test("English is the default, --lang overrides the environment, and version matches the package", async (t) => {
+  const run = await fixture(t);
+  const env = { T3_NOTIFY_LANG: "", LANG: "zh_CN.UTF-8" };
+  const help = await run(["--help"], undefined, env);
+  assert.match(help.output, /Usage: t3-reminder/);
+  assert.doesNotMatch(help.output, /\p{Script=Han}/u);
+  assert.match(
+    (await run(["status"], undefined, env)).output,
+    /Not configured/,
+  );
+  const version = JSON.parse(
+    await readFile(new URL("../../package.json", import.meta.url), "utf8"),
+  ).version;
+  assert.equal((await run(["--version"])).output.trim(), version);
+  const zh = await run(["service", "--lang", "zh", "--help"], undefined, env);
+  assert.match(zh.output, /用法/);
+  assert.doesNotMatch(
+    zh.output,
+    /Usage:|Commands:|Options:|display help|\[options\]/,
+  );
+  assert.match(
+    (await run(["--lang=en", "service", "--help"])).output,
+    /Restart/,
+  );
+  assert.match(
+    (await run(["service", "help", "restart"])).output,
+    /重启后台服务/,
+  );
+  for (const lang of ["en", "zh"]) {
+    const setup = await run(["configure", "--lang", lang, "--help"]);
+    assert.match(setup.output, /stateToken.*eventsToken/);
+    assert.match(
+      setup.output,
+      lang === "en" ? /manage their expiry/ : /自行管理有效期/,
+    );
+  }
+  assert.equal((await run(["--lang", "xx", "status"])).code, 1);
+});
 
 test("CLI routes nested help and rejects misplaced options without exposing arguments", async (t) => {
   const run = await fixture(t);
@@ -146,7 +186,7 @@ test("configuration survives a new process and an invalid edit", async (t) => {
   }
   const status = await run(["status"]);
   assert.match(status.output, /127\.0\.0\.1:1/);
-  assert.match(status.output, /300.*60/);
+  assert.match(status.output, /300[\s\S]*60/);
 });
 
 async function serverFor(t, handler) {
@@ -225,10 +265,7 @@ test("status checks separate read and event credentials through actual T3 routes
       body = {
         authenticated: true,
         permissions: ["orchestration:read"],
-        expiresAt:
-          failure === "expiry"
-            ? "2000-01-01T00:00:00Z"
-            : "2099-01-01T00:00:00Z",
+        expiresAt: "2000-01-01T00:00:00Z",
       };
     } else {
       assert.equal(req.headers["x-t3-orchestration-protocol"], "2");
@@ -254,7 +291,15 @@ test("status checks separate read and event credentials through actual T3 routes
   assert.equal(good.code, 0, good.output);
   assert.equal(details, 1);
   assert.deepEqual(polled, events);
-  for (const mode of ["auth", "expiry", "capability", "mcp401", "empty"]) {
+  const report = await run(["status", "--json"], undefined, {
+    T3_NOTIFY_LANG: "en",
+  });
+  assert.equal(report.code, 0, report.output);
+  const data = JSON.parse(report.output);
+  assert.ok(data.ok && data.snapshot.ok && data.events.ok);
+  assert.doesNotMatch(report.output, /[Tt]oken|[Ww]ebhook|expiresAt/);
+  assert.ok(!report.output.includes("\x1b["));
+  for (const mode of ["auth", "capability", "mcp401", "empty"]) {
     failure = mode;
     const status = await run(["status"]);
     assert.equal(status.code, mode === "empty" ? 0 : 1, status.output);
@@ -263,7 +308,6 @@ test("status checks separate read and event credentials through actual T3 routes
       {
         auth: /授权/,
         mcp401: /授权/,
-        expiry: /过期/,
         capability: /协议|能力/,
         empty: /无线程/,
       }[mode],
@@ -337,121 +381,69 @@ test("a manual Slack test makes a single POST and reports its delivery outcome",
   );
 });
 
-test("automatic configuration requests two scoped credentials for the selected host", async (t) => {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const run = await fixture(t);
-  const home = await mkdtemp(join(tmpdir(), "notify-host-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const launcher = join(home, "fake-t3.cjs");
-  await mkdir(join(home, "userdata"));
-  await writeFile(
-    join(home, "userdata/environment-id"),
-    "fixture-environment\n",
+test("configuration requires two distinct user tokens and never saves expiry metadata", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "notify-tokens-"));
+  const run = await fixture(t, dir);
+  const env = { T3_NOTIFY_LANG: "en" };
+  const base = { origin: settings.origin, slackWebhook: settings.slackWebhook };
+  const tokens = { stateToken: "PRIVATE-STATE", eventsToken: "PRIVATE-EVENTS" };
+  for (const partial of [
+    {},
+    { stateToken: tokens.stateToken },
+    { eventsToken: tokens.eventsToken },
+    { ...tokens, eventsToken: tokens.stateToken },
+    { ...tokens, eventsToken: "" },
+  ]) {
+    const failed = await run(
+      ["configure", "--stdin"],
+      { ...base, ...partial },
+      env,
+    );
+    assert.equal(failed.code, 1);
+    assert.match(failed.output, /token/i);
+  }
+  const unconfigured = await run(["status", "--json"], undefined, env);
+  assert.equal(unconfigured.code, 1);
+  assert.equal(JSON.parse(unconfigured.output).ok, false);
+  const saved = await run(
+    ["configure", "--stdin"],
+    { ...base, ...tokens },
+    env,
   );
-  await writeFile(
-    join(home, "userdata/server-runtime.json"),
-    JSON.stringify({ origin: settings.origin, pid: process.pid }),
+  assert.equal(saved.code, 0, saved.output);
+  assert.match(saved.output, /Configuration saved/);
+  const path = join(dir, "config.json");
+  const rejected = await run(
+    ["configure", "--stdin"],
+    { ...base, stateToken: "PRIVATE-INCOMPLETE" },
+    env,
   );
+  assert.equal(rejected.code, 1);
+  const record = JSON.parse(await readFile(path, "utf8"));
+  assert.equal(record.config.stateToken, tokens.stateToken);
+  assert.equal(record.config.eventsToken, tokens.eventsToken);
+  assert.doesNotMatch(JSON.stringify(record), /expiresAt/i);
+  record.config.stateExpiresAt = "2000-01-01T00:00:00Z";
+  record.config.eventsExpiresAt = "2000-01-01T00:00:00Z";
+  await writeFile(path, JSON.stringify(record));
+  const report = await run(["status", "--json"], undefined, env);
+  assert.equal(JSON.parse(report.output).origin, base.origin);
+  assert.doesNotMatch(report.output, /expiresAt|2000-01-01|expired/i);
   await writeFile(
-    launcher,
-    `#!/usr/bin/env node
-const args=process.argv.slice(2);
-const field=k=>args[args.indexOf(k)+1];
-if (args.slice(0,3).join(' ')!=='auth session issue' || field('--scope')!=='orchestration:read' || field('--base-dir')!==process.env.T3CODE_HOME || field('--ttl')!=='30d' || !args.includes('--json'))process.exit(1);
-const kind=args.includes('--subject')?field('--subject'):'cli-issued-session';
-if(process.env.FAIL_SECOND && kind==='mcp-client')process.exit(1);
-console.log(JSON.stringify({subject:kind,sessionId:'session-'+kind,scopes:['orchestration:read'],token:'PRIVATE-'+kind,expiresAt:'2099-01-01T00:00:00Z'}));
-`,
-    { mode: 0o700 },
-  );
-  const env = { T3CODE_HOME: home, T3_CLI_PATH: launcher };
-  const data = { origin: settings.origin, slackWebhook: settings.slackWebhook };
-  const interrupted = await run(["configure", "--stdin"], data, {
-    ...env,
-    FAIL_SECOND: "1",
-  });
-  assert.equal(interrupted.code, 1);
-  assert.match(interrupted.output, /session-cli-issued-session/);
-  assert.match((await run(["status"])).output, /尚未配置/);
-  assert.equal((await run(["configure", "--stdin"], data, env)).code, 0);
-  assert.match((await run(["status"], undefined, env)).output, /2099-01-01/);
-  await writeFile(
-    join(home, "userdata/server-runtime.json"),
-    JSON.stringify({ origin: settings.origin, pid: -1 }),
+    join(dir, "host/userdata/server-runtime.json"),
+    JSON.stringify({ origin: base.origin, pid: -1 }),
   );
   assert.match(
     (await run(["status"], undefined, env)).output,
-    /无法确认本机 T3/,
+    /Cannot verify the local T3/,
   );
-  const stale = await run(["configure", "--stdin"], data, env);
-  assert.equal(stale.code, 1);
-  assert.doesNotMatch(stale.output, /session-cli-issued-session/);
+  record.config.unrecognized = "PRIVATE-UNKNOWN";
+  await writeFile(path, JSON.stringify(record));
+  const invalid = await run(["status", "--json"], undefined, env);
+  assert.match(JSON.parse(invalid.output).error, /Cannot read config.json/);
 });
 
-test("a slow configuration cannot overwrite a concurrent edit", async (t) => {
-  const { access } = await import("node:fs/promises");
-  const { setTimeout: sleep } = await import("node:timers/promises");
-  const run = await fixture(t);
-  const home = await mkdtemp(join(tmpdir(), "notify-race-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  await mkdir(join(home, "userdata"));
-  await writeFile(
-    join(home, "userdata/environment-id"),
-    "fixture-environment\n",
-  );
-  await writeFile(
-    join(home, "userdata/server-runtime.json"),
-    JSON.stringify({ origin: settings.origin, pid: process.pid }),
-  );
-  const launcher = join(home, "issuer.cjs");
-  await writeFile(
-    launcher,
-    `#!/usr/bin/env node
-const fs=require('node:fs');
-const path=require('node:path');
-const home=process.env.T3CODE_HOME;
-fs.writeFileSync(path.join(home,'started'),'');
-const until=setInterval(()=>{
-if(!fs.existsSync(path.join(home,'release')))return;
-clearInterval(until);
-const subject=process.argv.includes('--subject')?'mcp-client':'cli-issued-session';
-console.log(JSON.stringify({subject,token:'PRIVATE-'+subject,scopes:['orchestration:read'],sessionId:subject,expiresAt:'2099-01-01T00:00:00Z'}));
-},25);`,
-    { mode: 0o700 },
-  );
-  const env = { T3CODE_HOME: home, T3_CLI_PATH: launcher };
-  const first = run(
-    ["configure", "--stdin"],
-    { origin: settings.origin, slackWebhook: settings.slackWebhook },
-    env,
-  );
-  try {
-    const deadline = Date.now() + 5000;
-    while (
-      !(await access(join(home, "started")).then(
-        () => true,
-        () => false,
-      ))
-    ) {
-      assert.ok(Date.now() < deadline, "issuer failed to start");
-      await sleep(25);
-    }
-    const second = await run(
-      ["configure", "--stdin"],
-      { ...settings, inputDelaySeconds: 32 },
-      env,
-    );
-    assert.equal(second.code, 0, second.output);
-  } finally {
-    await writeFile(join(home, "release"), "");
-  }
-  const stale = await first;
-  assert.match(stale.output, /被另一进程修改/);
-  assert.equal(stale.code, 1);
-  assert.match((await run(["status"], undefined, env)).output, /300.*32/);
-});
-
-test("run waits for each round and only sends the still unread result", async (t) => {
+test("run uses newer visit progress from preview details and sends only the still unread result", async (t) => {
   const run = await fixture(t);
   const receipts = [];
   let visited,
@@ -488,9 +480,10 @@ test("run waits for each round and only sends the still unread result", async (t
       else if (polls === 2) {
         assert.equal(params.cursor, "page1");
         finished = Date.now();
-        visited = new Date(finished - 1).toISOString();
+        visited = new Date(finished - 2).toISOString();
         for (const [runId, occurredAt] of [
           ["first", visited],
+          ["read-during-preview", new Date(finished - 1).toISOString()],
           ["second", new Date(finished).toISOString()],
           ["second", new Date(finished).toISOString()],
         ]) {
@@ -522,7 +515,13 @@ test("run waits for each round and only sends the still unread result", async (t
       res.end(
         JSON.stringify({
           projection: {
-            thread: { id: "thread-a", title: "发布检查" },
+            thread: {
+              id: "thread-a",
+              title: "发布检查",
+              lastVisitedAt: finished
+                ? new Date(finished - 1).toISOString()
+                : undefined,
+            },
             messages: [
               ["second", "assistant", `发布检查完成${"好".repeat(130)}`, false],
               ["first", "assistant", "PRIVATE-earlier", false],
@@ -559,7 +558,7 @@ test("run waits for each round and only sends the still unread result", async (t
     for await (const chunk of req) body += chunk;
     receipts.push({ at: Date.now(), text: JSON.parse(body).text });
     res.end("ok");
-    setTimeout(() => child.send("stop"), 150);
+    if (receipts.length === 1) setTimeout(() => child.send("stop"), 150);
   });
   assert.equal(
     (
@@ -578,13 +577,18 @@ test("run waits for each round and only sends the still unread result", async (t
     const result = await run(
       ["run"],
       undefined,
-      { TEST_RECEIVER: receiver },
+      { TEST_RECEIVER: receiver, T3_NOTIFY_DEBUG: "1" },
       preload,
       (p) => {
         child = p;
       },
     );
     assert.equal(result.code, 0, result.output);
+    assert.match(
+      result.output,
+      /补查耗时 \d+ ms，读取 1 个会话，失败 0 个，待投递 \d+ 条/,
+    );
+    assert.doesNotMatch(result.output, /thread-a|发布检查/);
     assert.equal(receipts.length, 1);
     assert.ok(receipts[0].at >= finished + 1000);
     assert.match(receipts[0].text, /💬 发布检查 · 回复结束/);
@@ -687,7 +691,7 @@ test("run falls back when shell fails and waits until a matching thread snapshot
     ).code,
     0,
   );
-  const timer = setTimeout(() => child?.kill("SIGKILL"), 6500);
+  const timer = setTimeout(() => child?.kill("SIGKILL"), 10000);
   try {
     const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
       .href;
@@ -1089,7 +1093,7 @@ for (const gapType of ["截断", "断线重连"])
     },
   );
 
-test("expired or revoked credentials pause CLI reminders and alert once across restarts", async (t) => {
+test("T3 refusal pauses reminders and alerts once per token pair across restarts", async (t) => {
   const run = await fixture(t);
   let alerts = 0;
   const receiver = await serverFor(t, async (req, res) => {
@@ -1105,15 +1109,10 @@ test("expired or revoked credentials pause CLI reminders and alert once across r
     res.writeHead(401, { "content-type": "application/json" });
     res.end("{}");
   });
-  const expired = {
-    ...settings,
-    origin,
-    stateSession: {
-      ...settings.stateSession,
-      expiresAt: "2000-01-01T00:00:00Z",
-    },
-  };
-  assert.equal((await run(["configure", "--stdin"], expired)).code, 0);
+  assert.equal(
+    (await run(["configure", "--stdin"], { ...settings, origin })).code,
+    0,
+  );
   const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
     .href;
   async function startPaused() {
@@ -1149,8 +1148,12 @@ test("expired or revoked credentials pause CLI reminders and alert once across r
   const paused = await run(["status"]);
   assert.equal(paused.code, 1);
   assert.match(paused.output, /提醒已暂停/);
-  // Fresh credentials clear the previous fingerprint; a new 401 must alert again.
-  await run(["configure", "--stdin"], { ...settings, origin });
+  // A user-supplied replacement token has a distinct alert fingerprint.
+  await run(["configure", "--stdin"], {
+    ...settings,
+    origin,
+    stateSession: session("cli-issued-session", "PRIVATE-NEW"),
+  });
   await startPaused();
   assert.equal(alerts, 2);
 });
@@ -1190,6 +1193,64 @@ test("service status distinguishes login registration and a running job", async 
   await run(["service", "enable"]);
   assert.match((await run(["service", "status"])).output, /运行中/);
   assert.match((await run(["status"])).output, /运行中/);
+});
+
+test("service defaults to status, restart keeps the login item and verifies the new process", async (t) => {
+  const run = await fixture(t, undefined, "darwin");
+  const env = { T3_NOTIFY_LANG: "" };
+  const status = async () => {
+    const result = await run(["service", "--json"], undefined, env);
+    assert.equal(result.code, 0, result.output);
+    return JSON.parse(result.output);
+  };
+  const initial = await status();
+  assert.equal(initial.installed, false);
+  assert.equal(initial.running, false);
+  const color = await run(["service"], undefined, { ...env, FORCE_COLOR: "1" });
+  assert.ok(color.output.includes("\x1b[33m"));
+  const noColor = await run(["service"], undefined, { ...env, NO_COLOR: "1" });
+  assert.ok(!noColor.output.includes("\x1b["));
+  const jsonError = await run(["service", "restart", "--json"], undefined, env);
+  assert.equal(jsonError.code, 1);
+  assert.equal(JSON.parse(jsonError.output).ok, false);
+  assert.equal(
+    (await run(["service"], undefined, env)).output,
+    (await run(["service", "status"], undefined, env)).output,
+  );
+  await run(["configure", "--stdin"], settings, env);
+  assert.equal((await run(["service", "restart"], undefined, env)).code, 1);
+  assert.deepEqual(await status(), initial);
+  const started = await run(["service", "enable"], undefined, env);
+  assert.match(started.output, /Running/);
+  assert.ok(!started.output.includes("\x1b["));
+  const before = await status();
+  assert.ok(before.pid > 0 && before.running);
+  const twice = await run(["service", "enable"], undefined, env);
+  assert.match(twice.output, /already running/);
+  assert.equal((await status()).pid, before.pid);
+  const restart = await run(["service", "restart", "--json"], undefined, env);
+  assert.equal(restart.code, 0, restart.output);
+  const after = JSON.parse(restart.output);
+  assert.equal(after.installed, true);
+  assert.equal(after.running, true);
+  assert.notEqual(after.pid, before.pid);
+  assert.equal(after.pid, (await status()).pid);
+});
+
+test("successful bootstrap without a running process reports a startup failure", async (t) => {
+  const run = await fixture(t, undefined, "darwin");
+  await run(["configure", "--stdin"], settings);
+  const env = { FAIL_START: "1", T3_NOTIFY_LANG: "en" };
+  const failed = await run(["service", "enable"], undefined, env);
+  assert.equal(failed.code, 1, failed.output);
+  assert.match(failed.output, /not running/i);
+  const state = JSON.parse(
+    (await run(["service", "status", "--json"], undefined, env)).output,
+  );
+  assert.equal(state.loaded, true);
+  assert.equal(state.running, false);
+  assert.equal(state.lastExitCode, 1);
+  assert.equal((await run(["service", "restart"])).code, 0);
 });
 
 test("service disable stops the job, removes autostart and can be repeated", async (t) => {

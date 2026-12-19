@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parse, parseDocument } from "yaml";
 import { z } from "zod";
 import { CliError, dataDirectory } from "./config.js";
+import { t } from "./language.js";
 
 const copy = z.strictObject({
   title: z
@@ -36,7 +37,12 @@ function read(path: string) {
     return readFileSync(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new CliError(`无法读取 ${path}，请检查权限。`);
+    throw new CliError(
+      t(
+        `Cannot read ${path}. Check file permissions.`,
+        `无法读取 ${path}，请检查权限。`,
+      ),
+    );
   }
 }
 function decode(raw: string, path: string, legacy = false) {
@@ -45,21 +51,38 @@ function decode(raw: string, path: string, legacy = false) {
     if (legacy) data = JSON.parse(raw);
     else {
       const doc = parseDocument(raw);
-      if (doc.errors.length)
+      if (doc.errors.length) {
+        const line = doc.errors[0].linePos?.[0].line ?? 1;
         throw new CliError(
-          `${path} 的 YAML 格式无效，请检查第 ${doc.errors[0].linePos?.[0].line ?? 1} 行附近的缩进和语法。`,
+          t(
+            `Invalid YAML in ${path}. Check indentation and syntax near line ${line}.`,
+            `${path} 的 YAML 格式无效，请检查第 ${line} 行附近的缩进和语法。`,
+          ),
         );
+      }
       data = doc.contents === null ? {} : doc.toJS();
     }
   } catch (error) {
     if (error instanceof CliError) throw error;
-    throw new CliError(`${path} 格式无效，请检查文件内容。`);
+    throw new CliError(
+      t(
+        `Invalid format in ${path}. Check the file contents.`,
+        `${path} 格式无效，请检查文件内容。`,
+      ),
+    );
   }
   const checked = overrides.safeParse(data);
-  if (!checked.success)
+  if (!checked.success) {
+    const field =
+      checked.error.issues[0]?.path.join(".") ||
+      t("top-level fields", "顶层字段");
     throw new CliError(
-      `${path} 配置无效，请检查 ${checked.error.issues[0]?.path.join(".") || "顶层字段"}。`,
+      t(
+        `Invalid configuration in ${path}. Check ${field}.`,
+        `${path} 配置无效，请检查 ${field}。`,
+      ),
     );
+  }
   return checked.data;
 }
 

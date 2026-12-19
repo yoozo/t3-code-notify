@@ -1,5 +1,6 @@
 export type Delivery =
   | "confirmed"
+  | "invalid-message"
   | "rejected"
   | "unavailable"
   | "unknown"

@@ -15,17 +15,16 @@ async function receiver(t, handler) {
   t.after(() => server.close());
   return server;
 }
-function worker() {
+function worker(ids = ["1"]) {
   const queue = new ReminderStore(["slack"], 0);
   const item = {
     threadId: "one",
     kind: "run",
-    id: "1",
     occurredAt: 10,
     dueAt: 20,
     category: "result",
   };
-  queue.applyPage("runs", null, "1", [{ add: item }], false);
+  queue.apply(ids.map((id) => ({ add: { ...item, id } })));
 
   return async (check, afterSend, duration = 4000) => {
     const stop = new AbortController();
@@ -33,13 +32,22 @@ function worker() {
     try {
       await work({
         queue,
-        rules: [{ kind: "run", events: [], check, decode: () => undefined }],
-        recover: async () => true,
+        rules: [
+          {
+            kind: "run",
+            events: [],
+            check: async ({ id, occurredAt }) =>
+              (await check()) === "send"
+                ? { category: "result", occurredAt, session: id }
+                : "cancel",
+          },
+        ],
+        snapshots: { list: async () => [], read: async () => [] },
         signal: stop.signal,
-        send: async () => {
+        send: async (_channel, notice) => {
           const result = await sendSlack(
             "https://hooks.slack.com/services/T123/B123/PRIVATE-WEBHOOK",
-            "test",
+            notice.session,
           );
           await afterSend?.(stop);
           return result;
@@ -76,6 +84,27 @@ test("429 pauses the channel and the next POST waits for Retry-After and a fresh
   assert.equal(checks, 2);
   assert.equal(times.length, 2);
   assert.ok(times[1] - times[0] >= 2000, "retried before Retry-After elapsed");
+});
+
+test("invalid_payload drops only the malformed message and keeps the channel usable", async (t) => {
+  const messages = [];
+  await receiver(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { text } = JSON.parse(body);
+    messages.push(text);
+    if (text === "bad") res.writeHead(400).end("invalid_payload");
+    else res.end("ok");
+  });
+  const start = worker(["bad", "good"]);
+  await start(
+    async () => "send",
+    (stop) => {
+      if (messages.length === 2) stop.abort();
+    },
+    1500,
+  );
+  assert.deepEqual(messages, ["bad", "good"]);
 });
 
 test("explicit permanent refusal pauses delivery for the session", async (t) => {
@@ -172,7 +201,7 @@ test("a limited channel retries independently and another channel gets only one 
   };
   const retryAt = Date.now() + 300;
 
-  queue.applyPage("runs", null, "1", [{ add: item }], false);
+  queue.apply([{ add: item }]);
   async function deliver(queue, restart) {
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), 3000);
@@ -180,9 +209,15 @@ test("a limited channel retries independently and another channel gets only one 
       await work({
         queue,
         signal: stop.signal,
-        rules: [{ kind: "run", events: [], check: async () => "send" }],
-        recover: async () => true,
-        send: async ({ channel }) => {
+        rules: [
+          {
+            kind: "run",
+            events: [],
+            check: async () => ({ category: "result", occurredAt: 10 }),
+          },
+        ],
+        snapshots: { list: async () => [], read: async () => [] },
+        send: async (channel) => {
           deliveries.push(channel);
           if (!restart && channel === "first") return { retryAt };
           stop.abort();
@@ -196,7 +231,7 @@ test("a limited channel retries independently and another channel gets only one 
   await deliver(queue, false);
   assert.deepEqual(deliveries, ["first", "second"]);
 
-  queue.applyPage("runs", "1", "2", [{ add: item }], false);
+  queue.apply([{ add: item }]);
   assert.deepEqual(queue.due(retryAt - 1), []);
   assert.deepEqual(
     queue.due(retryAt).map((r) => r.channel),

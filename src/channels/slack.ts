@@ -4,8 +4,7 @@ import { getStreamAsBuffer } from "get-stream";
 import { TLSSocket } from "node:tls";
 import { request } from "node:https";
 
-const rejected = new Set([
-  "invalid_payload",
+const channelErrors = new Set([
   "invalid_token",
   "action_prohibited",
   "channel_not_found",
@@ -62,7 +61,9 @@ export function postSlack(
           const data = await getStreamAsBuffer(res, { maxBuffer: 4096 });
           const body = data.toString().trim();
           if (status === 200 && body === "ok") resolve("confirmed");
-          else if (status >= 400 && status < 500 && rejected.has(body))
+          else if (status >= 400 && status < 500 && body === "invalid_payload")
+            resolve("invalid-message");
+          else if (status >= 400 && status < 500 && channelErrors.has(body))
             resolve("rejected");
           else resolve("unknown");
         } catch {

@@ -19,7 +19,6 @@ const config = {
   stateToken: "PRIVATE-state",
   eventsToken: "PRIVATE-events",
   slackWebhook: "PRIVATE-webhook",
-  stateExpiresAt: "2000-01-01T00:00:00Z",
 };
 function directory(t) {
   const dir = mkdtempSync(join(tmpdir(), "authorization-"));

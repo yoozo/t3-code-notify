@@ -1,3 +1,4 @@
+import { t } from "../language.js";
 import { getStreamAsBuffer, MaxBufferError } from "get-stream";
 import { z } from "zod";
 import {
@@ -10,9 +11,14 @@ import {
 import { requireLiveHost } from "./host.js";
 const version = "2026-07-28";
 export const extension = "io.modelcontextprotocol/events";
-export const incompatible =
-  "协议或数据格式不兼容，请检查 T3 版本（目标 v0.1.13）。";
-export const denied = "授权无效或不足，请重新运行 configure。";
+export const incompatible = t(
+  "Incompatible protocol or data format. Check your T3 version (target v0.1.13).",
+  "协议或数据格式不兼容，请检查 T3 版本（目标 v0.1.13）。",
+);
+export const denied = t(
+  "Invalid or insufficient authorization. Run t3-reminder configure again.",
+  "授权无效或不足，请重新运行 configure。",
+);
 export async function json(
   config: Config,
   path: string,
@@ -34,7 +40,12 @@ export async function json(
     if (res.status === 401 || res.status === 403)
       throw new AuthorizationError(denied);
     throw new CliError(
-      res.ok ? incompatible : `读取失败，HTTP ${res.status}。`,
+      res.ok
+        ? incompatible
+        : t(
+            `Read failed (HTTP ${res.status}).`,
+            `读取失败，HTTP ${res.status}。`,
+          ),
     );
   }
   if (!res.body) throw new CliError(incompatible);
@@ -45,17 +56,14 @@ export async function json(
     return JSON.parse(data.toString());
   } catch (error) {
     if (error instanceof MaxBufferError)
-      throw new CliError("快照超过检查大小上限，暂无法验证。");
+      throw new CliError(
+        t(
+          "The snapshot is too large to verify.",
+          "快照超过检查大小上限，暂无法验证。",
+        ),
+      );
     throw error;
   }
-}
-export function checkExpiry(expiresAt?: string) {
-  if (expiresAt && Date.parse(expiresAt) <= Date.now())
-    throw new AuthorizationError("授权已过期，请重新运行 configure。");
-}
-export function checkAuthorization(config: Config) {
-  checkExpiry(config.stateExpiresAt);
-  checkExpiry(config.eventsExpiresAt);
 }
 export async function rpc(
   config: Config,
@@ -112,7 +120,6 @@ export const pageSchema = z.object({
 });
 
 function read(config: Config, path: string) {
-  checkExpiry(config.stateExpiresAt);
   return json(config, `/api/orchestration/${path}`, config.stateToken, {
     headers: { "x-t3-orchestration-protocol": "2" },
   });
@@ -121,7 +128,11 @@ const thread = z.object({
   id: z.string().min(1),
   title: z.string().optional().catch(undefined),
   projectId: z.string().optional().catch(undefined),
-  lastVisitedAt: z.unknown().optional(),
+  lastVisitedAt: z.iso
+    .datetime({ offset: true })
+    .transform(Date.parse)
+    .optional()
+    .catch(undefined),
 });
 export async function readShell(config: Config) {
   return z
@@ -158,40 +169,42 @@ function replyPreview(messages: unknown[], threadId: string, runId: string) {
   return latest?.text;
 }
 
-export async function readNoticeLocation(
-  config: Config,
-  threadId: string,
-  runId?: string,
-) {
-  const [shell, detail] = await Promise.all([
-    readShell(config).catch(rethrowAuthorization),
-    runId
-      ? readThread(config, threadId).catch(rethrowAuthorization)
-      : undefined,
-  ]);
+function shortTitle(title?: string) {
+  return title?.replace(/\s+/gu, " ").trim().slice(0, 150) || undefined;
+}
+
+export async function readNoticeContext(config: Config, threadId: string) {
+  const shell = await readShell(config).catch(rethrowAuthorization);
   const thread =
     shell?.threads.find((t) => t.id === threadId) ??
     shell?.archivedThreads.find((t) => t.id === threadId);
-  const project = shell?.projects
-    .find((p) => p.id === thread?.projectId)
-    ?.title.replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, 150);
+  const project = shortTitle(
+    shell?.projects.find((p) => p.id === thread?.projectId)?.title,
+  );
   const parts = [config.environmentId ?? "", threadId];
   const url = parts.every(
     (id) => id && id !== "." && id !== ".." && id.isWellFormed(),
   )
     ? `t3code://threads/${parts.map(encodeURIComponent).join("/")}`
     : undefined;
-  const session = (thread?.title?.trim() || detail?.thread.title)
-    ?.replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, 150);
-  const preview =
-    runId && detail
-      ? replyPreview(detail.messages, threadId, runId)
-      : undefined;
-  return { project, url, session, preview };
+  return {
+    lastVisitedAt: thread?.lastVisitedAt,
+    location: { project, url, session: shortTitle(thread?.title) },
+  };
+}
+
+export async function readResultDetail(
+  config: Config,
+  threadId: string,
+  runId?: string,
+) {
+  const detail = await readThread(config, threadId).catch(rethrowAuthorization);
+  if (!detail) return;
+  return {
+    lastVisitedAt: detail.thread.lastVisitedAt,
+    session: shortTitle(detail.thread.title),
+    preview: runId ? replyPreview(detail.messages, threadId, runId) : undefined,
+  };
 }
 export async function readFullThread(
   config: Config,
@@ -221,7 +234,6 @@ export async function poll(
   cursor: string | null,
   maxEvents?: number,
 ) {
-  checkExpiry(config.eventsExpiresAt);
   return pageSchema.parse(
     await rpc(config, "events/poll", {
       name,
@@ -233,18 +245,20 @@ export async function poll(
 }
 
 export async function verifyReadSession(config: Config) {
-  checkExpiry(config.stateExpiresAt);
   const session = z
     .object({
       authenticated: z.boolean(),
       permissions: z.array(z.string()).optional(),
       scopes: z.array(z.string()).optional(),
-      expiresAt: z.iso.datetime().optional(),
     })
     .parse(await json(config, "/api/auth/session", config.stateToken));
   if (!session.authenticated) throw new AuthorizationError(denied);
   const permissions = session.permissions ?? session.scopes;
   if (permissions?.length !== 1 || permissions[0] !== "orchestration:read")
-    throw new AuthorizationError("需要仅含 orchestration:read 的只读授权。");
-  checkExpiry(session.expiresAt);
+    throw new AuthorizationError(
+      t(
+        "Use a read-only credential with only the orchestration:read scope.",
+        "需要仅含 orchestration:read 的只读授权。",
+      ),
+    );
 }

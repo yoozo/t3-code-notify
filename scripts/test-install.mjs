@@ -44,7 +44,7 @@ function checkInstall(name, tarball) {
       cwd: work,
       encoding: "utf8",
       timeout: 15000,
-      env: { ...process.env, T3_NOTIFY_DATA_DIR: data },
+      env: { ...process.env, T3_NOTIFY_DATA_DIR: data, T3_NOTIFY_LANG: "en" },
     };
     return process.platform === "win32"
       ? spawnSync(
@@ -57,9 +57,19 @@ function checkInstall(name, tarball) {
   const help = invoke("--help");
   assert.equal(help.status, 0, help.stdout + help.stderr);
   assert.match(help.stdout, /configure/);
+  // The Git test can still be running against a pre-upgrade HEAD.
+  if (name === "tarball") {
+    const version = invoke("--version");
+    assert.equal(version.status, 0, version.stdout + version.stderr);
+    assert.equal(version.stdout.trim(), process.env.npm_package_version);
+    assert.doesNotMatch(help.stdout, /\p{Script=Han}/u);
+  }
   const status = invoke("status");
   assert.equal(status.status, 1, status.stdout + status.stderr);
-  assert.match(status.stdout + status.stderr, /尚未配置/);
+  assert.match(
+    status.stdout + status.stderr,
+    name === "tarball" ? /Not configured/ : /Not configured|尚未配置/,
+  );
   npmRun(["uninstall", "--global", "--prefix", prefix, "@yoozo/t3-reminder"]);
   assert.ok(!existsSync(cli));
   assert.ok(!existsSync(join(data, "config.json")));

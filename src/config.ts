@@ -1,3 +1,4 @@
+import { t } from "./language.js";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import lockfile from "proper-lockfile";
@@ -44,11 +45,12 @@ const webhook = z.url().refine((value) => {
     /^\/services\/[\w-]+\/[\w-]+\/[\w-]+$/.test(url.pathname)
   );
 });
-const token = z
+export const token = z
   .string()
   .min(1)
   .max(16384)
-  .regex(/^[\x21-\x7e]+$/);
+  .regex(/^[\x21-\x7e]+$/)
+  .refine((value) => !value.startsWith("{") && !value.startsWith('"'));
 const seconds = z.int().nonnegative();
 export const defaults = { resultDelaySeconds: 300, inputDelaySeconds: 60 };
 export const settingsSchema = z.strictObject({
@@ -57,14 +59,18 @@ export const settingsSchema = z.strictObject({
   resultDelaySeconds: seconds.default(defaults.resultDelaySeconds),
   inputDelaySeconds: seconds.default(defaults.inputDelaySeconds),
 });
-export const configSchema = settingsSchema
+export const tokenSettings = settingsSchema.extend({
+  stateToken: token,
+  eventsToken: token,
+});
+// Strip legacy expiry metadata on read. New configuration input stays strict.
+const configSchema = tokenSettings
   .extend({
     environmentId: z.string().min(1).optional(),
-    stateToken: token,
-    eventsToken: token,
-    stateExpiresAt: z.iso.datetime().optional(),
-    eventsExpiresAt: z.iso.datetime().optional(),
+    stateExpiresAt: z.unknown().optional(),
+    eventsExpiresAt: z.unknown().optional(),
   })
+  .transform(({ stateExpiresAt, eventsExpiresAt, ...config }) => config)
   .refine((s) => s.stateToken !== s.eventsToken);
 export type Config = z.infer<typeof configSchema>;
 
@@ -90,7 +96,12 @@ export function currentConfig() {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
       return { revision: 0, config: undefined };
-    throw new CliError("无法读取 config.json，请检查配置文件及权限。");
+    throw new CliError(
+      t(
+        "Cannot read config.json. Check the file and its permissions.",
+        "无法读取 config.json，请检查配置文件及权限。",
+      ),
+    );
   }
 }
 export async function save(config: Config, revision: number) {
@@ -101,7 +112,12 @@ export async function save(config: Config, revision: number) {
   });
   try {
     if (currentConfig().revision !== revision)
-      throw new CliError("配置已被另一进程修改，请重新运行 configure。");
+      throw new CliError(
+        t(
+          "Another process changed the configuration. Run t3-reminder configure again.",
+          "配置已被另一进程修改，请重新运行 configure。",
+        ),
+      );
     await writeFileAtomic(
       path,
       `${JSON.stringify({ revision: revision + 1, config }, null, 2)}\n`,

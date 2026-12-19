@@ -1,3 +1,4 @@
+import { t } from "../language.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,8 +16,6 @@ function key(config: Config) {
         config.origin,
         config.stateToken,
         config.eventsToken,
-        config.stateExpiresAt,
-        config.eventsExpiresAt,
         config.slackWebhook,
       ]),
     )
@@ -31,7 +30,12 @@ function read(directory: string) {
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw new CliError("无法读取授权告警记录，请检查本地数据目录。");
+    throw new CliError(
+      t(
+        "Cannot read the authorization alert record. Check your local data directory.",
+        "无法读取授权告警记录，请检查本地数据目录。",
+      ),
+    );
   }
 }
 export function authorizationPaused(
@@ -70,11 +74,23 @@ export async function alertAuthorization(
       { mode: 0o600 },
     );
     const result = await send(
-      "[T3 提醒已暂停] 只读授权已过期或失效。请在运行 T3 的电脑上重新运行 t3-reminder configure，签发新授权后重启提醒程序。",
+      "[T3 提醒已暂停] T3 拒绝了访问。请自行生成两份只读 Token，运行 t3-reminder configure 输入新 Token 并重启提醒程序。",
     ).catch(() => "unknown" as const);
     if (result !== "unavailable" && typeof result !== "object") {
-      if (result === "rejected")
-        console.error("Slack 拒收授权告警，请检查 Webhook。提醒仍已暂停。");
+      if (result === "invalid-message")
+        console.error(
+          t(
+            "Slack rejected the alert format. Reminders remain paused.",
+            "Slack 拒收了授权告警的消息格式。提醒仍已暂停。",
+          ),
+        );
+      else if (result === "rejected")
+        console.error(
+          t(
+            "Slack rejected the authorization alert. Check the webhook. Reminders remain paused.",
+            "Slack 拒收授权告警，请检查 Webhook。提醒仍已暂停。",
+          ),
+        );
       return;
     }
     previous = {

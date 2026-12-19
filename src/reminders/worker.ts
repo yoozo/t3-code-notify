@@ -1,33 +1,26 @@
-import type { ReminderStore } from "../storage/reminders.js";
+import type { Change, Reminder, ReminderStore } from "../storage/reminders.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Delivery, Notice } from "../channels/channel.js";
 import type { poll } from "../t3/client.js";
 import { rethrowAuthorization } from "../config.js";
+import { createRecovery, type Snapshots } from "./recovery.js";
+import { t } from "../language.js";
 
-export type ItemId = { threadId: string; kind: "run" | "request"; id: string };
-export type Reminder = ItemId & {
-  occurredAt: number;
-  dueAt: number;
-  category: Notice["category"];
-};
-export type QueuedReminder = Reminder & { channel: string };
-export type Change = { add: Reminder } | { cancel: ItemId };
-export type Decision = "send" | "cancel" | "wait";
+export type Decision = Notice | "cancel" | "wait";
 export interface Rules {
   events: readonly string[];
   decode(name: string, occurrence: unknown): Change | undefined;
   check(item: Reminder): Promise<Decision>;
-  kind: ItemId["kind"];
+  kind: Reminder["kind"];
 }
 
 export async function work(options: {
   rules: Rules[];
   queue: ReminderStore;
-  recover: (signal: AbortSignal, wake: () => void) => Promise<boolean>;
+  snapshots: Snapshots;
   poll: (name: string, cursor: string | null) => ReturnType<typeof poll>;
-  send: (item: QueuedReminder) => Promise<Delivery>;
+  send: (channel: string, notice: Notice) => Promise<Delivery>;
   signal: AbortSignal;
-  checkAuthorization?: () => void;
 }) {
   const { rules, queue, signal } = options;
   const streams = rules.flatMap((rule) =>
@@ -40,19 +33,14 @@ export async function work(options: {
     })),
   );
   const retryMs = 1000;
-  let scan: Promise<void> | undefined;
   let alarm: AbortController | undefined;
-  const wakeScheduler = () => alarm?.abort();
-  let reportedGap = false;
-  let nextScan = 0;
-  let scannedGeneration = -1;
-  let recoveryError: unknown;
-  queue.requestScan();
+  const recovery = createRecovery(options.snapshots, queue, signal, () =>
+    alarm?.abort(),
+  );
   queue.wakeOverdue();
   try {
     while (!signal.aborted) {
-      rethrowAuthorization(recoveryError);
-      options.checkAuthorization?.();
+      recovery.throwIfFailed();
       for (const stream of streams) {
         if (signal.aborted || stream.next > Date.now()) continue;
         try {
@@ -65,16 +53,9 @@ export async function work(options: {
             if (change) changes.push(change);
             else rescan = true;
           }
-          if (
-            !queue.applyPage(
-              stream.name,
-              previous,
-              page.cursor,
-              changes,
-              rescan,
-            )
-          )
+          if (!queue.applyPage(stream.name, previous, page.cursor, changes))
             continue;
+          recovery.observe(changes, rescan);
           if (stream.offline) queue.wakeOverdue();
           stream.ready = true;
           stream.offline = false;
@@ -86,64 +67,52 @@ export async function work(options: {
           stream.next = Date.now() + retryMs;
         }
       }
-      const generation = queue.scanState().generation;
-      if (
-        !scan &&
-        scannedGeneration !== generation &&
-        nextScan <= Date.now() &&
-        streams.every((s) => s.ready)
-      ) {
-        scan = options
-          .recover(signal, wakeScheduler)
-          .then((complete) => {
-            if (complete) scannedGeneration = generation;
-            else if (!reportedGap && !signal.aborted)
-              console.error("部分线程暂时无法补查，将继续重试。");
-            reportedGap = !complete;
-            nextScan = complete ? 0 : Date.now() + retryMs;
-          })
-          .catch((error: unknown) => {
-            recoveryError = error;
-            nextScan = Date.now() + retryMs;
-          })
-          .finally(() => {
-            scan = undefined;
-            wakeScheduler();
-          });
-      }
+      recovery.throwIfFailed();
+      const ready = streams.every((s) => s.ready);
+      if (ready) recovery.startIfDue();
       for (const item of queue.due(Date.now())) {
         if (signal.aborted) break;
+        // An earlier delivery in the same batch may have paused the channel.
+        if (!queue.canSend(item, Date.now())) continue;
         const rule = rules.find((r) => r.kind === item.kind);
         const decision = await rule?.check(item).catch((error: unknown) => {
           rethrowAuthorization(error);
           return "wait" as const;
         });
+        // Recovery runs concurrently with checks and deliveries.
+        recovery.throwIfFailed();
         if (signal.aborted) break;
-        if (decision === "cancel") queue.finish(item);
-        else if (decision === "send") {
-          options.checkAuthorization?.();
-          if (!queue.canSend(item, Date.now())) continue;
-          const result = await options.send(item).catch((error: unknown) => {
+        if (typeof decision !== "object") {
+          queue.settle(item, decision ?? "wait", Date.now());
+          continue;
+        }
+        if (!queue.canSend(item, Date.now())) continue;
+        const result = await options
+          .send(item.channel, decision)
+          .catch((error: unknown) => {
             rethrowAuthorization(error);
             return "unknown" as const;
           });
-          if (typeof result === "object")
-            queue.pause(item.channel, result.retryAt);
-          else if (result === "rejected") {
-            queue.pause(item.channel, Infinity);
-            console.error(`渠道 ${item.channel} 已拒收，修复后请重启 run。`);
-          } else if (result === "unavailable")
-            queue.defer(item, Date.now() + retryMs);
-          else queue.finish(item);
-        } else queue.defer(item, Date.now() + retryMs);
+        recovery.throwIfFailed();
+        queue.settle(item, result, Date.now());
+        if (result === "rejected")
+          console.error(
+            t(
+              `Channel ${item.channel} rejected delivery. Fix the channel and restart the reminder process.`,
+              `渠道 ${item.channel} 已拒收，修复后请重启 run。`,
+            ),
+          );
+        else if (result === "invalid-message")
+          console.error(
+            t(
+              `Channel ${item.channel} rejected this message format. Skipping this reminder.`,
+              `渠道 ${item.channel} 拒收消息格式，已跳过本条提醒。`,
+            ),
+          );
       }
-      const recoveryWake =
-        streams.every((s) => s.ready) && scannedGeneration !== generation
-          ? nextScan
-          : Infinity;
       const wake = Math.min(
         queue.nextDue(),
-        scan ? Infinity : recoveryWake,
+        ready ? recovery.nextDue() : Infinity,
         ...streams.map((s) => s.next),
       );
       alarm = new AbortController();
@@ -160,6 +129,6 @@ export async function work(options: {
       }
     }
   } finally {
-    await scan;
+    await recovery.stop();
   }
 }

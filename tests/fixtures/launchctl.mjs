@@ -1,9 +1,8 @@
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { existsSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import os from "node:os";
-import { promisify } from "node:util";
 if (process.env.HOME) os.homedir = () => process.env.HOME;
 // Windows cannot deliver SIGTERM gracefully; IPC drives the same handler in tests.
 if (process.argv.at(-1) === "run") {
@@ -19,18 +18,6 @@ if (process.argv.at(-1) === "run") {
 if (process.env.FAKE_PLATFORM)
   Object.defineProperty(process, "platform", {
     value: process.env.FAKE_PLATFORM,
-  });
-// The issuer fixtures are JavaScript files, not native T3 executables.
-const execFile = childProcess.execFile;
-childProcess.execFile = (file, args, ...options) =>
-  file.endsWith(".cjs")
-    ? execFile(process.execPath, [file, ...args], ...options)
-    : execFile(file, args, ...options);
-childProcess.execFile[promisify.custom] = (...args) =>
-  new Promise((resolve, reject) => {
-    childProcess.execFile(...args, (error, stdout, stderr) =>
-      error ? reject(error) : resolve({ stdout, stderr }),
-    );
   });
 const original = childProcess.spawnSync;
 childProcess.spawnSync = (cmd, args, options) => {
@@ -49,7 +36,11 @@ childProcess.spawnSync = (cmd, args, options) => {
   if (action === "print" && domain === `${target}/${label}`)
     return {
       status: loaded ? 0 : 113,
-      stdout: loaded ? "state = running\n" : "",
+      stdout: !loaded
+        ? ""
+        : process.env.FAIL_START
+          ? "state = waiting\nlast exit code = 1\n"
+          : `state = running\npid = ${readFileSync(marker, "utf8")}\n`,
       stderr: "",
     };
   if (
@@ -59,7 +50,7 @@ childProcess.spawnSync = (cmd, args, options) => {
     existsSync(file) &&
     !loaded
   ) {
-    writeFileSync(marker, "");
+    writeFileSync(marker, String(process.pid));
     return { status: 0 };
   }
   if (action === "bootout" && domain === `${target}/${label}` && loaded) {

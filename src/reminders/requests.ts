@@ -1,8 +1,9 @@
 import { requestEvents } from "../t3/events.js";
 import type { Config } from "../config.js";
-import { readFullThread } from "../t3/client.js";
+import { readFullThread, readNoticeContext } from "../t3/client.js";
 import { parseRequestEvent, recheckRequest } from "../t3/requests.js";
-import type { Change, Rules } from "./worker.js";
+import type { Change } from "../storage/reminders.js";
+import type { Rules } from "./worker.js";
 
 export function requestReminder(
   data: {
@@ -49,8 +50,14 @@ export function requestRules(config: Config): Rules {
         item.threadId,
         item.id,
       );
-      if (status === "pending") return "send";
-      return status === "terminal" ? "cancel" : "wait";
+      if (status !== "pending")
+        return status === "terminal" ? "cancel" : "wait";
+      const { location } = await readNoticeContext(config, item.threadId);
+      return {
+        ...location,
+        category: item.category,
+        occurredAt: item.occurredAt,
+      };
     },
   };
 }

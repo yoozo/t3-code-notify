@@ -1,9 +1,9 @@
+import { t } from "../language.js";
 import { runEvents, requestEvents } from "./events.js";
 import { z } from "zod";
 import { CliError, type Config } from "../config.js";
 
 import {
-  checkExpiry,
   extension,
   incompatible,
   verifyReadSession,
@@ -16,13 +16,18 @@ async function state(config: Config) {
   await verifyReadSession(config);
   const shell = await readShell(config);
   const first = shell.threads[0] ?? shell.archivedThreads[0];
-  if (!first) return "已连接，尚无线程验证详情";
+  if (!first)
+    return t(
+      "Connected. No threads available to verify details.",
+      "已连接，尚无线程验证详情",
+    );
   await readThread(config, first.id);
-  return "已连接，可读取会话与请求状态";
+  return t(
+    "Connected. Thread and request data are accessible.",
+    "已连接，可读取会话与请求状态",
+  );
 }
 async function eventSource(config: Config) {
-  checkExpiry(config.eventsExpiresAt);
-
   z.object({
     capabilities: z.object({
       extensions: z.object({ [extension]: z.object({}) }),
@@ -41,10 +46,18 @@ async function eventSource(config: Config) {
         (e) => e.name === name && e.delivery.includes("poll"),
       )
     )
-      throw new CliError("缺少所需的 MCP 事件轮询能力。");
+      throw new CliError(
+        t(
+          "Required MCP event polling capabilities are missing.",
+          "缺少所需的 MCP 事件轮询能力。",
+        ),
+      );
     await poll(config, name, null, 1);
   }
-  return "已连接，三类提醒事件可读取";
+  return t(
+    "Connected. All three event types are available.",
+    "已连接，三类提醒事件可读取",
+  );
 }
 async function probe(run: () => Promise<string>) {
   try {
@@ -55,7 +68,10 @@ async function probe(run: () => Promise<string>) {
         ? error.message
         : error instanceof z.ZodError || error instanceof SyntaxError
           ? incompatible
-          : "T3 不可达，请检查主机、端口和 T3 运行状态。";
+          : t(
+              "Cannot reach T3. Check the host, port and T3 process.",
+              "T3 不可达，请检查主机、端口和 T3 运行状态。",
+            );
     return { ok: false, message };
   }
 }
@@ -64,16 +80,5 @@ export async function status(config: Config) {
     probe(() => state(config)),
     probe(() => eventSource(config)),
   ]);
-  for (const [label, result, expiry] of [
-    ["普通只读", snapshot, config.stateExpiresAt],
-    ["MCP 事件", events, config.eventsExpiresAt],
-  ] as const) {
-    console.log(
-      label +
-        "：" +
-        result.message +
-        (expiry ? `；配置时记录的到期时间 ${expiry}` : ""),
-    );
-  }
-  return snapshot.ok && events.ok ? 0 : 1;
+  return { snapshot, events };
 }

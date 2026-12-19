@@ -1,6 +1,6 @@
 {
   "name": "@yoozo/t3-reminder",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Delayed Slack reminders for unread T3 Code replies and pending requests",
   "license": "MIT",
   "repository": {
