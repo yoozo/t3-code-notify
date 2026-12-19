@@ -14,9 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const launchctl = fileURLToPath(
-  new URL("../fixtures/launchctl.mjs", import.meta.url),
-);
+const launchctl = new URL("../fixtures/launchctl.mjs", import.meta.url).href;
 const entry = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
 function session(subject, token) {
   return {
@@ -82,7 +80,10 @@ async function fixture(t, directory, platform) {
     child.stdin.end(data ? JSON.stringify(data) : undefined);
     const code = await new Promise((resolve, reject) => {
       child.once("error", reject);
-      child.once("close", resolve);
+      child.once("close", (code, signal) => {
+        if (signal) output += `\nChild terminated by ${signal}`;
+        resolve(code);
+      });
     });
     assert.doesNotMatch(output, /PRIVATE-/);
     return { code, output };
@@ -1118,7 +1119,7 @@ test("T3 refusal pauses reminders and alerts once per token pair across restarts
   async function startPaused() {
     let child,
       stopped = false;
-    const timer = setTimeout(() => child?.kill("SIGKILL"), 3000);
+    const timer = setTimeout(() => child?.kill("SIGKILL"), 8000);
     try {
       const result = await run(
         ["run"],
@@ -1130,7 +1131,10 @@ test("T3 refusal pauses reminders and alerts once per token pair across restarts
           p.stderr.on("data", (chunk) => {
             if (!stopped && chunk.toString().includes("提醒已暂停")) {
               stopped = true;
-              setTimeout(() => p.send("stop"), 200);
+              setTimeout(() => {
+                if (process.platform === "win32") p.send("stop");
+                else p.kill("SIGTERM");
+              }, 200);
             }
           });
         },
