@@ -129,7 +129,9 @@ t3-reminder service
 
 ## 授权到期或失效
 
-Token 的生成、有效期、更新和撤销由你负责。提醒程序不调用 T3 CLI，不根据本地日期判断是否过期，也不提供到期前通知。已保存的旧配置可继续使用，旧到期字段会被忽略。运行期间收到 T3 的 401 或 403 拒绝后，程序暂停普通提醒，提示重新配置，并尝试向 Slack 发出一次告警。
+Token 的生成、有效期、更新和撤销由你负责。提醒程序不调用 T3 CLI，不根据本地日期判断是否过期，也不提供到期前通知。已有两份 Token 的配置可继续使用，旧到期字段会被忽略。运行期间收到 T3 的 401 或 403 拒绝后，程序暂停普通提醒，提示重新配置，并尝试向 Slack 发出一次告警。
+
+如果旧配置只有 `stateToken`，还需要一份用于 MCP 事件的 `eventsToken`。按上面的步骤准备两份不同的只读 Token，运行 `t3-reminder configure`。原来的地址、Webhook 和等待时间可按回车沿用，两个 Token 都需要输入。无需删除 `config.json`。用 `t3-reminder status` 确认两项连接都正常，再用 `t3-reminder service` 查看 macOS 后台服务。未启用时运行 `t3-reminder service enable`，已启用时运行 `t3-reminder service restart`。
 
 请自行生成新的只读 Token，运行 `t3-reminder configure` 输入凭据并用 `t3-reminder status` 检查。然后重启前台 `run` 或运行 `t3-reminder service restart`。暂停期间的旧事项不会在重启后补发。
 

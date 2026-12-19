@@ -63,16 +63,20 @@ export const tokenSettings = settingsSchema.extend({
   stateToken: token,
   eventsToken: token,
 });
-// Strip legacy expiry metadata on read. New configuration input stays strict.
-const configSchema = tokenSettings
+const configSchema = tokenSettings.extend({
+  environmentId: z.string().min(1).optional(),
+});
+export type Config = z.infer<typeof configSchema>;
+
+// Old single-token files are editable, but cannot be used to run reminders.
+const savedConfig = configSchema
   .extend({
-    environmentId: z.string().min(1).optional(),
+    eventsToken: token.optional(),
     stateExpiresAt: z.unknown().optional(),
     eventsExpiresAt: z.unknown().optional(),
   })
   .transform(({ stateExpiresAt, eventsExpiresAt, ...config }) => config)
   .refine((s) => s.stateToken !== s.eventsToken);
-export type Config = z.infer<typeof configSchema>;
 
 export function dataPath() {
   return (
@@ -87,7 +91,7 @@ export function dataDirectory() {
 }
 const document = z.object({
   revision: z.int().positive(),
-  config: configSchema,
+  config: savedConfig,
 });
 export function currentConfig() {
   try {
@@ -96,6 +100,20 @@ export function currentConfig() {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
       return { revision: 0, config: undefined };
+    if (error instanceof SyntaxError)
+      throw new CliError(
+        t(
+          "config.json contains invalid JSON. Check the file syntax.",
+          "config.json 的 JSON 格式错误，请检查文件语法。",
+        ),
+      );
+    if (error instanceof z.ZodError)
+      throw new CliError(
+        t(
+          "Invalid configuration in config.json. Check the saved fields and values.",
+          "config.json 配置内容无效，请检查已保存的字段和值。",
+        ),
+      );
     throw new CliError(
       t(
         "Cannot read config.json. Check the file and its permissions.",

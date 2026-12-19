@@ -441,7 +441,56 @@ test("configuration requires two distinct user tokens and never saves expiry met
   record.config.unrecognized = "PRIVATE-UNKNOWN";
   await writeFile(path, JSON.stringify(record));
   const invalid = await run(["status", "--json"], undefined, env);
-  assert.match(JSON.parse(invalid.output).error, /Cannot read config.json/);
+  assert.match(
+    JSON.parse(invalid.output).error,
+    /Invalid configuration in config.json/,
+  );
+  await writeFile(path, "{PRIVATE-BROKEN");
+  const broken = await run(["status", "--json"], undefined, env);
+  assert.match(JSON.parse(broken.output).error, /invalid JSON/);
+});
+
+test("a legacy state-only config can be upgraded without starting a service or losing settings", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "notify-upgrade-"));
+  const run = await fixture(t, dir, "darwin");
+  const path = join(dir, "config.json");
+  const defaults = {
+    origin: settings.origin,
+    slackWebhook: settings.slackWebhook,
+    resultDelaySeconds: 75,
+    inputDelaySeconds: 12,
+  };
+  const legacy = JSON.stringify({
+    revision: 4,
+    config: {
+      ...defaults,
+      environmentId: "fixture-environment",
+      stateToken: "PRIVATE-OLD",
+      stateExpiresAt: "2000-01-01T00:00:00Z",
+    },
+  });
+  await writeFile(path, legacy);
+  const blocked = await run(["--lang", "en", "service", "restart"]);
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.output, /eventsToken.*t3-reminder configure/);
+  const status = await run(["status", "--json"]);
+  assert.equal(status.code, 1);
+  assert.match(JSON.parse(status.output).error, /缺少.*eventsToken.*configure/);
+  assert.equal(
+    JSON.parse((await run(["service", "--json"])).output).installed,
+    false,
+  );
+  const partial = { ...defaults, stateToken: "PRIVATE-NEW" };
+  assert.equal((await run(["configure", "--stdin"], partial)).code, 1);
+  assert.equal(await readFile(path, "utf8"), legacy);
+  const updated = { ...partial, eventsToken: "PRIVATE-EVENTS" };
+  const result = await run(["configure", "--stdin"], updated);
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
+    revision: 5,
+    config: { ...updated, environmentId: "fixture-environment" },
+  });
+  assert.match((await run(["service", "restart"])).output, /未启用/);
 });
 
 test("run uses newer visit progress from preview details and sends only the still unread result", async (t) => {

@@ -4,7 +4,6 @@ import { input, number, password } from "@inquirer/prompts";
 import { z } from "zod";
 import {
   CliError,
-  type Config,
   tokenSettings,
   token,
   settingsSchema,
@@ -87,7 +86,9 @@ function delayPrompt(message: string, seconds: number) {
   });
 }
 
-async function promptInput(previous: Config | undefined) {
+async function promptInput(
+  previous: z.infer<typeof settingsSchema> | undefined,
+) {
   const origin = await input({
     message: t("Local T3 URL", "本机 T3 地址"),
     default: previous?.origin ?? (await localOrigin()),

@@ -25,7 +25,14 @@ function requireConfig() {
         "尚未配置，请先运行 t3-reminder configure。",
       ),
     );
-  return config;
+  if (!config.eventsToken)
+    throw new CliError(
+      t(
+        "Missing eventsToken in config.json. Run t3-reminder configure and enter both read-only T3 tokens.",
+        "config.json 缺少事件读取凭据 eventsToken。请运行 t3-reminder configure，输入两份只读 T3 Token。",
+      ),
+    );
+  return { ...config, eventsToken: config.eventsToken };
 }
 
 async function main() {
