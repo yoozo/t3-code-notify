@@ -13,7 +13,7 @@ export interface Snapshots {
   read(threadId: string): Promise<Change[]>;
 }
 
-export function snapshots(config: Config): Snapshots {
+export function snapshots(config: Config, startedAt: number): Snapshots {
   return {
     async list() {
       const shell = await readShell(config);
@@ -24,10 +24,11 @@ export function snapshots(config: Config): Snapshots {
       const changes: Change[] = [];
       for (const value of projection.runs) {
         const run = parseProjectedRun(threadId, value);
-        if (run) changes.push(runReminder(run, config.resultDelaySeconds));
+        if (run && run.occurredAt >= startedAt)
+          changes.push(runReminder(run, config.resultDelaySeconds));
       }
       for (const value of projection.runtimeRequests) {
-        const request = parseProjectedRequest(threadId, value);
+        const request = parseProjectedRequest(threadId, value, startedAt);
         if (request?.terminalId)
           changes.push({
             cancel: { threadId, kind: "request", id: request.terminalId },

@@ -31,10 +31,16 @@ const projectedRequest = z.object({
   kind: z.string().optional(),
   createdAt: z.iso.datetime({ offset: true }).optional(),
 });
-export function parseProjectedRequest(threadId: string, value: unknown) {
+export function parseProjectedRequest(
+  threadId: string,
+  value: unknown,
+  startedAt = 0,
+) {
   const parsed = projectedRequest.safeParse(value);
   if (!parsed.success) return;
   const { id, status, kind, createdAt } = parsed.data;
+  // Pre-start requests cannot enter this process’s queue, even on replay.
+  if (createdAt && Date.parse(createdAt) < startedAt) return;
   if (isTerminalRequestStatus(status)) return { terminalId: id };
   const category: "approval" | "user_input" | undefined =
     kind === "user_input" || kind === "mcp-elicitation"

@@ -159,3 +159,20 @@ test("only one matching request in the right snapshot can confirm its status", a
     "unknown",
   );
 });
+
+test("recovery skips only requests known to predate this process", () => {
+  const start = Date.parse(created);
+  const row = { id: "r", status: "resolved", createdAt: created };
+  assert.equal(requests.parseProjectedRequest("t", row, start + 1), undefined);
+  assert.deepEqual(requests.parseProjectedRequest("t", row, start), {
+    terminalId: "r",
+  });
+  assert.deepEqual(
+    requests.parseProjectedRequest(
+      "t",
+      { ...row, createdAt: undefined },
+      start,
+    ),
+    { terminalId: "r" },
+  );
+});

@@ -8,6 +8,7 @@ import {
   type Config,
 } from "../config.js";
 
+import { parseSnapshot, maxResponseBytes, tooLarge } from "./snapshot.js";
 import { requireLiveHost } from "./host.js";
 const version = "2026-07-28";
 export const extension = "io.modelcontextprotocol/events";
@@ -19,7 +20,7 @@ export const denied = t(
   "Invalid or insufficient authorization. Run t3-reminder configure again.",
   "授权无效或不足，请重新运行 configure。",
 );
-export async function json(
+async function responseBody(
   config: Config,
   path: string,
   token: string,
@@ -49,19 +50,22 @@ export async function json(
     );
   }
   if (!res.body) throw new CliError(incompatible);
+  return res.body;
+}
+export async function json(
+  config: Config,
+  path: string,
+  token: string,
+  init: RequestInit = {},
+) {
+  const body = await responseBody(config, path, token, init);
   try {
-    const data = await getStreamAsBuffer(res.body, {
-      maxBuffer: 32 * 1024 * 1024,
+    const data = await getStreamAsBuffer(body, {
+      maxBuffer: maxResponseBytes,
     });
     return JSON.parse(data.toString());
   } catch (error) {
-    if (error instanceof MaxBufferError)
-      throw new CliError(
-        t(
-          "The snapshot is too large to verify.",
-          "快照超过检查大小上限，暂无法验证。",
-        ),
-      );
+    if (error instanceof MaxBufferError) throw tooLarge();
     throw error;
   }
 }
@@ -145,30 +149,6 @@ export async function readShell(config: Config) {
     })
     .parse(await read(config, "shell"));
 }
-const assistantReply = z.object({
-  role: z.literal("assistant"),
-  streaming: z.literal(false),
-  threadId: z.string(),
-  runId: z.string(),
-  text: z.string().trim().min(1),
-  createdAt: z.iso.datetime({ offset: true }),
-  notification: z.undefined().optional(),
-  workflowScript: z.literal(false).optional(),
-});
-function replyPreview(messages: unknown[], threadId: string, runId: string) {
-  let latest: z.infer<typeof assistantReply> | undefined;
-  for (const value of messages) {
-    const message = assistantReply.safeParse(value).data;
-    if (
-      message?.threadId === threadId &&
-      message.runId === runId &&
-      (!latest || Date.parse(message.createdAt) >= Date.parse(latest.createdAt))
-    )
-      latest = message;
-  }
-  return latest?.text;
-}
-
 function shortTitle(title?: string) {
   return title?.replace(/\s+/gu, " ").trim().slice(0, 150) || undefined;
 }
@@ -198,34 +178,48 @@ export async function readResultDetail(
   threadId: string,
   runId?: string,
 ) {
-  const detail = await readThread(config, threadId).catch(rethrowAuthorization);
+  const detail = await readThread(config, threadId, runId).catch(
+    rethrowAuthorization,
+  );
   if (!detail) return;
   return {
     lastVisitedAt: detail.thread.lastVisitedAt,
     session: shortTitle(detail.thread.title),
-    preview: runId ? replyPreview(detail.messages, threadId, runId) : undefined,
+    preview: detail.preview,
   };
 }
-export async function readFullThread(
-  config: Config,
-  threadId: string,
-): Promise<unknown> {
+async function fetchSnapshot(config: Config, threadId: string, runId?: string) {
   if (!threadId || threadId === "." || threadId === "..")
     throw new CliError(incompatible);
-  return read(config, `threads/${encodeURIComponent(threadId)}`);
+  const body = await responseBody(
+    config,
+    `/api/orchestration/threads/${encodeURIComponent(threadId)}`,
+    config.stateToken,
+    {
+      headers: { "x-t3-orchestration-protocol": "2" },
+    },
+  );
+  return parseSnapshot(body, threadId, runId);
 }
-export async function readThread(config: Config, threadId: string) {
+export async function readFullThread(config: Config, threadId: string) {
+  return (await fetchSnapshot(config, threadId)).snapshot;
+}
+export async function readThread(
+  config: Config,
+  threadId: string,
+  runId?: string,
+) {
+  const { snapshot, preview } = await fetchSnapshot(config, threadId, runId);
   const { projection } = z
     .object({
       projection: z.object({
         thread: thread.extend({ id: z.literal(threadId) }),
-        messages: z.array(z.unknown()).catch([]),
         runs: z.array(z.unknown()),
         runtimeRequests: z.array(z.unknown()),
       }),
     })
-    .parse(await readFullThread(config, threadId));
-  return projection;
+    .parse(snapshot);
+  return { ...projection, preview };
 }
 export const eventFilter = { includeSubagentChildren: true } as const;
 export async function poll(

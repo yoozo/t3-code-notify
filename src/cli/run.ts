@@ -82,13 +82,14 @@ async function runQueue(config: Config, signal: AbortSignal) {
     slack: (notice) =>
       postSlack(config.slackWebhook, slackMessage(notice, templates)),
   };
-  const queue = new ReminderStore(Object.keys(channels));
+  const startedAt = Date.now();
+  const queue = new ReminderStore(Object.keys(channels), startedAt);
   const runs = runRules(config, templates.result.showPreview),
     requests = requestRules(config);
   await work({
     rules: [runs, requests],
     queue,
-    snapshots: snapshots(config),
+    snapshots: snapshots(config, startedAt),
     poll: (name, cursor) => poll(config, name, cursor),
     send: async (channel, notice) => channels[channel](notice),
     signal,
