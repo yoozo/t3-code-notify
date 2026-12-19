@@ -54,7 +54,7 @@ t3-reminder configure
 | State token (cli-issued-session) | 粘贴第一条命令输出的 Token。                                                               |
 | Events token (mcp-client)        | 粘贴第二条命令输出的 Token。                                                               |
 
-只粘贴 Token 值，无需添加 `Bearer` 前缀或引号。Webhook 和 Token 输入时会被遮挡。每次重新配置都要输入两份 Token。程序把它们和 Webhook 以明文保存在当前用户的私有配置文件中，供前台和登录后台读取。请保护数据目录及备份。
+只粘贴 Token 值，无需添加 `Bearer` 前缀或引号。Webhook 和 Token 输入时会被遮挡。重新配置时，若 T3 地址不变，可在任一标有「回车沿用」的 Token 提示处直接按回车保留原值，或粘贴新值替换。更换 T3 地址后需重新输入两份 Token。程序把它们和 Webhook 以明文保存在当前用户的私有配置文件中，供前台和登录后台读取。请保护数据目录及备份。
 
 ### 4. 检查连接并发送测试消息
 

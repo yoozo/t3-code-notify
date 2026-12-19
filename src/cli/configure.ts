@@ -52,9 +52,13 @@ async function readInput() {
 async function secretPrompt(
   message: string,
   validate: (value: string) => true | string,
+  previous?: string,
 ) {
+  if (previous)
+    message += t(" (press Enter to keep the current one)", "（回车沿用）");
   for (;;) {
-    const value = await password({ message, mask: "*", toggleMask: false });
+    const entered = await password({ message, mask: "*", toggleMask: false });
+    const value = entered === "" && previous ? previous : entered;
     const result = validate(value);
     if (result === true) return value;
     printError(result);
@@ -87,7 +91,7 @@ function delayPrompt(message: string, seconds: number) {
 }
 
 async function promptInput(
-  previous: z.infer<typeof settingsSchema> | undefined,
+  previous: ReturnType<typeof currentConfig>["config"],
 ) {
   const origin = await input({
     message: t("Local T3 URL", "本机 T3 地址"),
@@ -99,23 +103,16 @@ async function promptInput(
         "请输入本机 T3 地址，不要附带路径。",
       ),
   });
-  const slackWebhook =
-    (await secretPrompt(
-      previous
-        ? t(
-            "Slack webhook (press Enter to keep the current one)",
-            "Slack Webhook（回车沿用）",
-          )
-        : "Slack Webhook",
-      (value) =>
-        settingsSchema.shape.slackWebhook.safeParse(
-          value || previous?.slackWebhook,
-        ).success ||
-        t(
-          "Enter a valid Slack webhook URL.",
-          "请输入有效的 Slack Webhook 地址。",
-        ),
-    )) || previous?.slackWebhook;
+  const slackWebhook = await secretPrompt(
+    t("Slack webhook", "Slack Webhook"),
+    (value) =>
+      settingsSchema.shape.slackWebhook.safeParse(value).success ||
+      t(
+        "Enter a valid Slack webhook URL.",
+        "请输入有效的 Slack Webhook 地址。",
+      ),
+    previous?.slackWebhook,
+  );
   const resultDelaySeconds = await delayPrompt(
     t("Result delay in seconds", "结果等待秒数"),
     previous?.resultDelaySeconds ?? defaults.resultDelaySeconds,
@@ -124,18 +121,22 @@ async function promptInput(
     t("Request delay in seconds", "请求等待秒数"),
     previous?.inputDelaySeconds ?? defaults.inputDelaySeconds,
   );
-  console.log(
-    t(
-      "Generate two read-only T3 tokens with orchestration:read. You manage their expiry. Enter only the token values.",
-      "请自行生成两份仅有 orchestration:read 权限的 T3 Token，并自行管理有效期。只需输入 Token 值。",
-    ),
-  );
+  const saved =
+    previous?.origin === new URL(origin).origin ? previous : undefined;
+  if (!saved?.eventsToken)
+    console.log(
+      t(
+        "Use two distinct T3 tokens with only orchestration:read. You manage their expiry. Paste only the token values.",
+        "请使用两份不同的 T3 Token，仅授予 orchestration:read 权限并自行管理有效期。只需粘贴 Token 值。",
+      ),
+    );
   const stateToken = await secretPrompt(
     t(
       "State token (cli-issued-session)",
       "状态读取 Token（cli-issued-session）",
     ),
     validToken,
+    saved?.stateToken,
   );
   const eventsToken = await secretPrompt(
     t("Events token (mcp-client)", "事件读取 Token（mcp-client）"),
@@ -146,6 +147,7 @@ async function promptInput(
             "事件读取 Token 必须与状态读取 Token 不同。",
           )
         : validToken(value),
+    saved?.eventsToken,
   );
   return {
     origin,
