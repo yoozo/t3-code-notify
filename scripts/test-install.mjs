@@ -49,8 +49,8 @@ function checkInstall(name, tarball) {
     return process.platform === "win32"
       ? spawnSync(
           process.env.ComSpec || "cmd.exe",
-          ["/d", "/s", "/c", `""${cli}" ${option}"`],
-          options,
+          ["/d", "/c", ".\\t3-reminder.cmd", option],
+          { ...options, cwd: prefix },
         )
       : spawnSync(cli, [option], options);
   }
