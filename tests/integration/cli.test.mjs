@@ -649,7 +649,8 @@ test("run uses newer visit progress from preview details and sends only the stil
   }
 });
 
-test("run falls back when shell fails and waits until a matching thread snapshot proves it unread", async (t) => {
+test("run waits for shell recovery and a matching thread snapshot proving it unread", async (t) => {
+  let shellReads = 0;
   const directory = await mkdtemp(join(tmpdir(), "notify-no-preview-"));
   const run = await fixture(t, directory);
   await writeFile(
@@ -692,7 +693,14 @@ test("run falls back when shell fails and waits until a matching thread snapshot
         }),
       );
     } else if (req.url === "/api/orchestration/shell") {
-      res.writeHead(503).end();
+      if (++shellReads === 1) res.writeHead(503).end();
+      else
+        res.end(
+          JSON.stringify({
+            threads: [],
+            archivedThreads: [{ id: "archive/2" }],
+          }),
+        );
     } else {
       if (req.url.endsWith("/threads/other")) {
         res.end(
@@ -710,12 +718,7 @@ test("run falls back when shell fails and waits until a matching thread snapshot
       reads++;
       const thread = {
         id: reads === 1 ? "other" : "archive/2",
-        lastVisitedAt:
-          reads === 2
-            ? null
-            : reads === 3
-              ? "yesterday"
-              : "2020-01-01T00:00:00Z",
+        lastVisitedAt: reads === 2 ? null : "2020-01-01T00:00:00Z",
       };
       res.end(
         JSON.stringify({
@@ -754,7 +757,8 @@ test("run falls back when shell fails and waits until a matching thread snapshot
         child = p;
       },
     );
-    assert.deepEqual(receipts, [4], result.output);
+    assert.deepEqual(receipts, [3], result.output);
+    assert.equal(shellReads, 4);
     assert.equal(result.code, 0);
   } finally {
     clearTimeout(timer);

@@ -138,11 +138,26 @@ const thread = z.object({
     .optional()
     .catch(undefined),
 });
+const shellThread = thread.extend({
+  latestRunId: z.string().nullish(),
+  latestRunRequestedAt: z.iso
+    .datetime({ offset: true })
+    .transform(Date.parse)
+    .nullish(),
+  latestUserAuthoredMessageAt: z.iso
+    .datetime({ offset: true })
+    .transform(Date.parse)
+    .nullish(),
+  latestRunBackgroundWake: z.boolean().optional(),
+  activeRunId: z.string().nullish(),
+  pendingBackgroundTasks: z.array(z.object({ kind: z.string() })).optional(),
+});
+export type ShellThread = z.infer<typeof shellThread>;
 export async function readShell(config: Config) {
   return z
     .object({
-      threads: z.array(thread),
-      archivedThreads: z.array(thread),
+      threads: z.array(shellThread),
+      archivedThreads: z.array(shellThread),
       projects: z
         .array(z.object({ id: z.string(), title: z.string() }))
         .catch([]),
@@ -168,6 +183,7 @@ export async function readNoticeContext(config: Config, threadId: string) {
     ? `t3code://threads/${parts.map(encodeURIComponent).join("/")}`
     : undefined;
   return {
+    thread,
     lastVisitedAt: thread?.lastVisitedAt,
     location: { project, url, session: shortTitle(thread?.title) },
   };
