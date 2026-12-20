@@ -1,6 +1,6 @@
 import { t } from "./language.js";
 import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import lockfile from "proper-lockfile";
 import writeFileAtomic from "write-file-atomic";
 import envPaths from "env-paths";
@@ -66,19 +66,50 @@ export const telegramSettings = z
     path: ["chatId"],
   });
 export type Telegram = z.infer<typeof telegramSettings>;
+export const channelName = z.enum(["slack", "telegram"]);
+export type Channel = z.infer<typeof channelName>;
+export const variableName = z.string().regex(/^[a-zA-Z_][a-zA-Z_0-9]*$/);
+const reference = z.strictObject({ env: variableName });
+export type Source = string | z.infer<typeof reference>;
+export const slackSource = z.union([webhook, reference]);
+export const telegramSource = z
+  .strictObject({
+    botToken: z.union([telegramSettings.shape.botToken, reference]),
+    chatId: z.union([telegramSettings.shape.chatId, reference]),
+    replyToken: token.optional(),
+  })
+  .refine(
+    (s) =>
+      !s.replyToken ||
+      typeof s.chatId !== "string" ||
+      !s.chatId.startsWith("-"),
+    { path: ["chatId"] },
+  );
+export type TelegramSource = z.infer<typeof telegramSource>;
+export const envPath = z
+  .string()
+  .refine((path) => isAbsolute(path) && !path.includes("\0"));
 export const settingsSchema = z
   .strictObject({
     origin: originSchema,
-    slackWebhook: webhook.optional(),
-    telegram: telegramSettings.optional(),
+    activeChannel: channelName.optional(),
+    envFile: envPath.optional(),
+    slackWebhook: slackSource.optional(),
+    telegram: telegramSource.optional(),
     resultDelaySeconds: seconds.default(defaults.resultDelaySeconds),
     inputDelaySeconds: seconds.default(defaults.inputDelaySeconds),
   })
-  .refine((s) => Boolean(s.slackWebhook) !== Boolean(s.telegram), {
-    path: ["slackWebhook / telegram"],
-  });
+  .refine(
+    (s) =>
+      s.activeChannel
+        ? Boolean(s.activeChannel === "slack" ? s.slackWebhook : s.telegram)
+        : Boolean(s.slackWebhook) !== Boolean(s.telegram),
+    {
+      path: ["activeChannel"],
+    },
+  );
 export function separateReplyToken(s: {
-  telegram?: Telegram;
+  telegram?: TelegramSource;
   stateToken: string;
   eventsToken?: string;
 }) {
@@ -94,16 +125,16 @@ export const tokenSettings = settingsSchema.safeExtend({
   stateToken: token,
   eventsToken: token,
 });
-const configSchema = tokenSettings.safeExtend({
-  environmentId: z.string().min(1).optional(),
-});
-export type Config = z.infer<typeof configSchema>;
 
 // Old single-token files are editable, but cannot be used to run reminders.
 const savedConfig = settingsSchema
   .safeExtend({
-    environmentId: configSchema.shape.environmentId,
     stateToken: token,
+    environmentId: z.string().min(1).optional(),
+    replyBinding: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     eventsToken: token.optional(),
     stateExpiresAt: z.unknown().optional(),
     eventsExpiresAt: z.unknown().optional(),
@@ -111,6 +142,40 @@ const savedConfig = settingsSchema
   .transform(({ stateExpiresAt, eventsExpiresAt, ...config }) => config)
   .refine((s) => s.stateToken !== s.eventsToken)
   .refine(separateReplyToken);
+export type SavedConfig = z.infer<typeof savedConfig>;
+export type Settings = SavedConfig & { eventsToken: string };
+// Delivery, T3 and reply handlers receive exactly one resolved channel.
+export type Config = Omit<
+  Settings,
+  "telegram" | "slackWebhook" | "activeChannel" | "envFile" | "replyBinding"
+> & {
+  slackWebhook?: string;
+  telegram?: Telegram;
+  repliesSuspended?: boolean;
+};
+
+export function selected(config: SavedConfig): Channel {
+  return config.activeChannel ?? (config.telegram ? "telegram" : "slack");
+}
+
+export function requireSettings() {
+  const { config, revision } = currentConfig();
+  if (!config)
+    throw new CliError(
+      t(
+        "Not configured. Run t3-reminder configure first.",
+        "尚未配置，请先运行 t3-reminder configure。",
+      ),
+    );
+  if (!config.eventsToken)
+    throw new CliError(
+      t(
+        "Missing eventsToken in config.json. Run t3-reminder configure and enter both read-only T3 tokens.",
+        "config.json 缺少事件读取凭据 eventsToken。请运行 t3-reminder configure，输入两份只读 T3 Token。",
+      ),
+    );
+  return { config: { ...config, eventsToken: config.eventsToken }, revision };
+}
 
 export function dataPath() {
   return (
@@ -156,7 +221,7 @@ export function currentConfig() {
     );
   }
 }
-export async function save(config: Config, revision: number) {
+export async function save(config: Settings, revision: number) {
   const path = join(dataDirectory(), "config.json");
   const release = await lockfile.lock(path, {
     realpath: false,

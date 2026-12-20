@@ -7,6 +7,8 @@ import {
   dataDirectory,
   type Config,
 } from "../config.js";
+import { markLoaded, clearLoaded } from "./runtime.js";
+import { replyWarning } from "../channel-config.js";
 import { poll } from "../t3/client.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ReminderStore } from "../storage/reminders.js";
@@ -29,7 +31,7 @@ import { work } from "../reminders/worker.js";
 function destination({ telegram, slackWebhook }: Config) {
   if (telegram)
     return {
-      id: "telegram",
+      id: "telegram" as const,
       sendText: (text: string) => sendTelegram(telegram, text),
       sender:
         (templates: Templates): Sender =>
@@ -41,7 +43,7 @@ function destination({ telegram, slackWebhook }: Config) {
     };
   if (slackWebhook)
     return {
-      id: "slack",
+      id: "slack" as const,
       sendText: (text: string) => sendSlack(slackWebhook, text),
       sender:
         (templates: Templates): Sender =>
@@ -53,7 +55,7 @@ function destination({ telegram, slackWebhook }: Config) {
   );
 }
 
-export async function run(config: Config) {
+export async function run(config: Config, revision: number) {
   const channel = destination(config);
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -75,6 +77,7 @@ export async function run(config: Config) {
   process.once("SIGTERM", stop);
   try {
     try {
+      if (config.repliesSuspended) console.error(replyWarning());
       if (authorizationPaused(config))
         throw new AuthorizationError(
           t(
@@ -82,9 +85,10 @@ export async function run(config: Config) {
             "请运行 t3-reminder configure 输入新 Token 并重启。",
           ),
         );
-      await runQueue(config, controller.signal, channel);
+      await runQueue(config, controller.signal, channel, revision);
     } catch (error) {
       if (!(error instanceof AuthorizationError)) throw error;
+      markLoaded(channel.id, revision);
       console.error(
         t(`Reminders paused: ${error.message}`, `提醒已暂停：${error.message}`),
       );
@@ -100,13 +104,18 @@ export async function run(config: Config) {
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    await release();
+    try {
+      clearLoaded();
+    } finally {
+      await release();
+    }
   }
 }
 async function runQueue(
   config: Config,
   signal: AbortSignal,
   channel: ReturnType<typeof destination>,
+  revision: number,
 ) {
   const templates = loadTemplates();
   const send = channel.sender(templates);
@@ -125,6 +134,7 @@ async function runQueue(
   const runs = runRules(config, templates.result.showPreview),
     requests = requestRules(config);
   try {
+    markLoaded(channel.id, revision);
     await work({
       rules: [runs, requests],
       queue,

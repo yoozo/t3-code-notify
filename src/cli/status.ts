@@ -1,5 +1,7 @@
 import { serviceStatus } from "../autostart/launch-agent.js";
-import type { Config } from "../config.js";
+import { CliError, type Settings, type Config } from "../config.js";
+import { resolveConfig } from "../channel-config.js";
+import { channelStatus } from "./runtime.js";
 import { replyStatus } from "../reminders/replies.js";
 import { status } from "../t3/status.js";
 import { authorizationPaused } from "../reminders/authorization.js";
@@ -57,13 +59,60 @@ export function showService(state: ServiceState, feedback?: string) {
     );
 }
 
-export async function showStatus(config: Config) {
+function showChannels(channels: ReturnType<typeof channelStatus>) {
+  row(t("Configured", "已配置渠道"), channels.configuredChannels.join(", "));
+  row(t("Selected", "选中渠道"), channels.activeChannel);
+  row(t("Loaded", "已加载渠道"), channels.loadedChannel ?? "—");
+  row(
+    t("Configuration", "加载状态"),
+    {
+      loaded: t("Loaded", "已生效"),
+      "restart-required": t("Restart required", "待重启"),
+      stopped: t("Not running", "未运行"),
+      unknown: t("Unconfirmed", "无法确认"),
+    }[channels.loadState] ?? "—",
+  );
+}
+
+export async function showStatus({
+  config: saved,
+  revision,
+}: {
+  config: Settings;
+  revision: number;
+}) {
+  let config: Config;
+  try {
+    config = resolveConfig(saved);
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    // The shell can lack variables that a running service received at login.
+    const service = process.platform === "darwin" ? serviceStatus() : null;
+    const channels = channelStatus(saved, revision, service);
+    if (json)
+      console.log(
+        JSON.stringify({
+          version,
+          ok: false,
+          error: error.message,
+          ...channels,
+          service,
+        }),
+      );
+    else {
+      heading();
+      showChannels(channels);
+      console.error(error.message);
+    }
+    return 1;
+  }
   const [{ snapshot, events }, replies] = await Promise.all([
     status(config),
     replyStatus(config),
   ]);
   const paused = authorizationPaused(config);
   const service = process.platform === "darwin" ? serviceStatus() : null;
+  const channels = channelStatus(saved, revision, service);
   const ok = snapshot.ok && events.ok && !paused && (replies?.ok ?? true);
   if (json) {
     console.log(
@@ -71,6 +120,7 @@ export async function showStatus(config: Config) {
         version,
         ok,
         platform: process.platform,
+        ...channels,
         origin: config.origin,
         resultDelaySeconds: config.resultDelaySeconds,
         inputDelaySeconds: config.inputDelaySeconds,
@@ -85,6 +135,7 @@ export async function showStatus(config: Config) {
   }
   heading();
   row("T3", config.origin);
+  showChannels(channels);
   row(
     t("Result delay", "结果等待"),
     t(`${config.resultDelaySeconds}s`, `${config.resultDelaySeconds} 秒`),

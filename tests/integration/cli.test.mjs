@@ -629,7 +629,9 @@ async function checkUnread(t, channel) {
   assert.equal(
     (
       await run(["configure", "--stdin"], {
-        ...(channel === "telegram" ? telegramConfig : settings),
+        ...settings,
+        telegram: telegramConfig.telegram,
+        activeChannel: channel,
         origin,
         resultDelaySeconds: 1,
       })
@@ -1202,7 +1204,9 @@ async function checkAuthAlert(t, channel) {
   assert.equal(
     (
       await run(["configure", "--stdin"], {
-        ...(channel === "telegram" ? telegramConfig : settings),
+        ...settings,
+        telegram: telegramConfig.telegram,
+        activeChannel: channel,
         origin,
       })
     ).code,

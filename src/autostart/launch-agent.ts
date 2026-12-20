@@ -77,6 +77,16 @@ function currentDefinition() {
     throw error;
   }
 }
+export function checkServiceDefinition() {
+  if (currentDefinition() !== definition())
+    throw new CliError(
+      t(
+        "The login service uses another installation or data directory. Check it before running t3-reminder service enable.",
+        "登录项使用其他安装路径或数据目录。请核对后运行 t3-reminder service enable。",
+      ),
+    );
+}
+
 function unload() {
   if (launchctl("bootout", `${domain()}/${label}`).status !== 0)
     throw new CliError(
@@ -162,7 +172,14 @@ export async function restart() {
       ),
     );
   if (before.loaded) unload();
-  bootstrap();
+  // launchd may still be removing the old job immediately after bootout.
+  try {
+    bootstrap();
+  } catch (error) {
+    if (!before.loaded) throw error;
+    await sleep(500);
+    bootstrap();
+  }
   return verifyRunning(before.pid);
 }
 export function disable() {

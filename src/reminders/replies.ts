@@ -1,3 +1,4 @@
+import { replyWarning } from "../channel-config.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AuthorizationError, type Config, type Telegram } from "../config.js";
@@ -26,6 +27,12 @@ import {
 } from "../t3/pending-request.js";
 
 export async function replyStatus(config: Config, signal?: AbortSignal) {
+  if (config.repliesSuspended)
+    return {
+      ok: false,
+      reason: "destination",
+      message: replyWarning(),
+    };
   const bot = config.telegram;
   if (!bot?.replyToken) return;
   const [webhook, access] = await Promise.all([

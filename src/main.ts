@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { CliError, currentConfig } from "./config.js";
+import { CliError, requireSettings, channelName } from "./config.js";
+import { resolveConfig } from "./channel-config.js";
 import { runTelegramTest } from "./cli/test-telegram.js";
 import { runSlackTest } from "./cli/test-slack.js";
 import { showService, showStatus } from "./cli/status.js";
@@ -15,25 +16,16 @@ import {
   restart,
   serviceStatus,
 } from "./autostart/launch-agent.js";
+import { switchChannel } from "./cli/switch.js";
 import { run } from "./cli/run.js";
 
-function requireConfig() {
-  const { config } = currentConfig();
-  if (!config)
+function parseChannel(value: string) {
+  const parsed = channelName.safeParse(value);
+  if (!parsed.success)
     throw new CliError(
-      t(
-        "Not configured. Run t3-reminder configure first.",
-        "尚未配置，请先运行 t3-reminder configure。",
-      ),
+      t("Choose slack or telegram.", "请选择 slack 或 telegram。"),
     );
-  if (!config.eventsToken)
-    throw new CliError(
-      t(
-        "Missing eventsToken in config.json. Run t3-reminder configure and enter both read-only T3 tokens.",
-        "config.json 缺少事件读取凭据 eventsToken。请运行 t3-reminder configure，输入两份只读 T3 Token。",
-      ),
-    );
-  return { ...config, eventsToken: config.eventsToken };
+  return parsed.data;
 }
 
 async function main() {
@@ -94,21 +86,42 @@ async function main() {
       ),
     )
     .option(
+      "--channel <slack|telegram>",
+      t(
+        "Update only this channel, keeping the current selection",
+        "只配置指定渠道，保留当前选择",
+      ),
+      parseChannel,
+    )
+    .option(
       "--stdin",
       t("Read JSON configuration from standard input", "从标准输入读取 JSON"),
     )
     .addHelpText(
       "after",
       t(
-        "\nGenerate two distinct T3 tokens with only orchestration:read. You manage their expiry.\nFor --stdin, supply origin, either slackWebhook or telegram (botToken, chatId, optional replyToken for private chats), stateToken (cli-issued-session) and eventsToken (mcp-client).\nRun t3-reminder status to check both tokens.",
-        "\n请自行生成两份不同的 T3 Token，只授予 orchestration:read 权限，并自行管理有效期。\n使用 --stdin 时，请提供 origin、slackWebhook 或 telegram（botToken、chatId，私聊可选 replyToken）、stateToken（cli-issued-session）和 eventsToken（mcp-client）。\n配置后可运行 t3-reminder status 检查两份 Token。",
+        '\nGenerate two distinct T3 tokens with only orchestration:read. You manage their expiry.\n--stdin replaces all settings (origin, stateToken, eventsToken, slackWebhook or telegram, activeChannel if both). With --channel, supply only that channel. Use { "env": "NAME" } for a Webhook, botToken or chatId. Direct values remain on disk.\nRun t3-reminder status to check both tokens.',
+        '\n请自行生成两份不同的 T3 Token，只授予 orchestration:read 权限，并自行管理有效期。\n--stdin 覆盖完整配置，包括 origin、stateToken、eventsToken、slackWebhook 或 telegram，双渠道须指定 activeChannel。配合 --channel 只需提供对应渠道。Webhook、botToken 和 chatId 支持 { "env": "变量名" }。直接填写的值会保存在本地。\n配置后可运行 t3-reminder status 检查两份 Token。',
       ),
     )
-    .action(async ({ stdin }) => configure(Boolean(stdin)));
+    .action(async ({ stdin, channel }) => configure(Boolean(stdin), channel));
+  cli
+    .command("switch <channel>")
+    .description(
+      t(
+        "Switch to slack or telegram. Restarts a running login service and clears pending reminders.",
+        "切换至 slack 或 telegram，自动重启运行中的登录后台并清空待发提醒。",
+      ),
+    )
+    .option("--json", jsonHelp)
+    .action(async (channel: string) => switchChannel(parseChannel(channel)));
   cli
     .command("run")
     .description(t("Run reminders in the foreground", "在前台运行提醒"))
-    .action(() => run(requireConfig()));
+    .action(() => {
+      const { config, revision } = requireSettings();
+      return run(resolveConfig(config), revision);
+    });
   cli
     .command("status")
     .description(
@@ -116,7 +129,7 @@ async function main() {
     )
     .option("--json", jsonHelp)
     .action(async () => {
-      process.exitCode = await showStatus(requireConfig());
+      process.exitCode = await showStatus(requireSettings());
     });
   const test = cli
     .command("test")
@@ -127,14 +140,18 @@ async function main() {
     .description(t("Send a Slack test message", "发送 Slack 测试消息"))
     .option("--json", jsonHelp)
     .action(async () => {
-      process.exitCode = await runSlackTest(requireConfig());
+      process.exitCode = await runSlackTest(
+        resolveConfig(requireSettings().config, "slack"),
+      );
     });
   test
     .command("telegram")
     .description(t("Send a Telegram test message", "发送 Telegram 测试消息"))
     .option("--json", jsonHelp)
     .action(async () => {
-      process.exitCode = await runTelegramTest(requireConfig());
+      process.exitCode = await runTelegramTest(
+        resolveConfig(requireSettings().config, "telegram"),
+      );
     });
   const service = cli
     .command("service")
@@ -151,7 +168,7 @@ async function main() {
     .command("enable")
     .description(t("Start now and at login", "启用后台提醒和登录自启"))
     .action(async () => {
-      requireConfig();
+      resolveConfig(requireSettings().config);
       const { state, changed } = await enable();
       showService(
         state,
@@ -172,7 +189,7 @@ async function main() {
       ),
     )
     .action(async () => {
-      requireConfig();
+      resolveConfig(requireSettings().config);
       showService(
         await restart(),
         t(

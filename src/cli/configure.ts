@@ -7,7 +7,17 @@ import {
   tokenSettings,
   separateReplyToken,
   telegramSettings,
-  type Telegram,
+  type Channel,
+  type SavedConfig,
+  type Source,
+  type Settings,
+  type TelegramSource,
+  envPath,
+  slackSource,
+  telegramSource,
+  variableName,
+  selected,
+  requireSettings,
   webhook,
   token,
   settingsSchema,
@@ -16,6 +26,12 @@ import {
   save,
 } from "../config.js";
 import { localOrigin, localEnvironmentId } from "../t3/host.js";
+import {
+  resolveTelegram,
+  resolveConfig,
+  replyBinding,
+  usesReferences,
+} from "../channel-config.js";
 import { printError } from "./output.js";
 
 // Accept older piped session records, but keep only the two user-supplied tokens.
@@ -94,55 +110,140 @@ function delayPrompt(message: string, seconds: number) {
   });
 }
 
-async function promptTelegram(sameOrigin: boolean, previous?: Telegram) {
-  console.log(
-    t(
-      "Reply previews are on by default. Use a trusted chat.",
-      "默认发送回复预览，请选择可信的聊天。",
-    ),
-  );
-  const botToken = await secretPrompt(
-    "Telegram Bot Token",
-    (value) =>
-      telegramSettings.shape.botToken.safeParse(value).success ||
-      t("Enter a valid Bot Token.", "请输入有效的 Bot Token。"),
-    previous?.botToken,
-  );
-  const chatId = await input({
-    message: "Telegram Chat ID",
-    default: previous?.chatId,
-    validate: (value) =>
-      telegramSettings.shape.chatId.safeParse(value).success ||
-      t("Enter a numeric Chat ID.", "请输入数字形式的 Chat ID。"),
+async function promptSource(
+  label: string,
+  schema: z.ZodType<string>,
+  previous?: Source,
+): Promise<Source> {
+  const reference = typeof previous === "object";
+  const mode = await select({
+    message: label,
+    choices: [
+      {
+        value: "direct",
+        name: t(
+          "Enter directly (stored in config.json)",
+          "直接填写（保存在 config.json）",
+        ),
+      },
+      { value: "env", name: t("Environment variable", "环境变量") },
+    ],
+    default: reference ? "env" : "direct",
   });
-  const reusable =
-    sameOrigin && botToken === previous?.botToken && chatId === previous.chatId
-      ? previous.replyToken
-      : undefined;
-  const enabled =
-    !chatId.startsWith("-") &&
-    (await confirm({
+  if (mode === "env") {
+    const env = await input({
+      message: t("Variable name", "变量名"),
+      default: reference ? previous.env : undefined,
+      validate: (name) =>
+        variableName.safeParse(name).success ||
+        t("Enter a variable name.", "请输入合法的变量名。"),
+    });
+    return { env };
+  }
+  return secretPrompt(
+    label,
+    (value) =>
+      schema.safeParse(value).success || t("Invalid value.", "输入值无效。"),
+    reference ? undefined : previous,
+  );
+}
+
+function otherUsesReferences(channel: Channel, previous?: SavedConfig) {
+  return channel === "slack"
+    ? Boolean(previous?.telegram && usesReferences(previous.telegram))
+    : typeof previous?.slackWebhook === "object";
+}
+
+async function promptChannel(channel: Channel, previous?: SavedConfig) {
+  const old = previous?.telegram;
+  const fields =
+    channel === "slack"
+      ? {
+          slackWebhook: await promptSource(
+            "Slack Webhook",
+            webhook,
+            previous?.slackWebhook,
+          ),
+        }
+      : {
+          telegram: {
+            botToken: await promptSource(
+              "Telegram Bot Token",
+              telegramSettings.shape.botToken,
+              old?.botToken,
+            ),
+            chatId: await promptSource(
+              "Telegram Chat ID",
+              telegramSettings.shape.chatId,
+              old?.chatId,
+            ),
+          } as TelegramSource,
+        };
+  let envFile = previous?.envFile;
+  const refs = fields.telegram
+    ? usesReferences(fields.telegram)
+    : typeof fields.slackWebhook === "object";
+  if (refs && !otherUsesReferences(channel, previous)) {
+    const file = await confirm({
       message: t(
-        "Enable single-choice replies? Use a dedicated private bot. Questions will be sent to Telegram and an operation token is required.",
-        "启用单选按钮回复？请使用专属机器人私聊。题目将发送至 Telegram，需要 T3 操作权限。",
+        "Use a private envFile instead of the process environment?",
+        "从私有 envFile 读取变量？选择否将读取进程环境。",
       ),
-      default: Boolean(reusable),
-    }));
-  const replyToken = enabled
-    ? await secretPrompt(
+      default: !!envFile,
+    });
+    envFile = file
+      ? await input({
+          message: t("Absolute envFile path", "envFile 绝对路径"),
+          default: envFile,
+          validate: (path) =>
+            envPath.safeParse(path).success ||
+            t("Use an absolute path.", "请填写绝对路径。"),
+        })
+      : undefined;
+  }
+  let confirmedBinding: string | undefined;
+  if (fields.telegram) {
+    console.log(
+      t(
+        "Reply previews are on by default. Use a trusted chat.",
+        "默认发送回复预览，请选择可信的聊天。",
+      ),
+    );
+    const bot = resolveTelegram(fields.telegram, envFile);
+    const reusable =
+      old &&
+      (usesReferences(old)
+        ? previous?.replyBinding === replyBinding(bot)
+        : old.botToken === bot.botToken && old.chatId === bot.chatId)
+        ? old.replyToken
+        : undefined;
+    if (
+      !bot.chatId.startsWith("-") &&
+      (await confirm({
+        message: t(
+          "Enable single-choice replies for this private bot and chat? Questions will be sent to Telegram and an operation token is required.",
+          "确认对当前专属机器人私聊启用单选按钮回复？题目将发送至 Telegram，需要 T3 操作权限。",
+        ),
+        default: Boolean(reusable),
+      }))
+    ) {
+      confirmedBinding = replyBinding(bot);
+      fields.telegram.replyToken = await secretPrompt(
         t(
           "Reply token (mcp-client, orchestration:operate)",
           "回复 Token（mcp-client，orchestration:operate）",
         ),
         validToken,
         reusable,
-      )
-    : undefined;
-  return { telegram: { botToken, chatId, replyToken } };
+      );
+    }
+  }
+  return { fields: { ...fields, envFile }, confirmedBinding };
 }
 
 async function promptInput(
-  previous: ReturnType<typeof currentConfig>["config"],
+  previous: SavedConfig | undefined,
+  environmentId: string,
 ) {
   const origin = await input({
     message: t("Local T3 URL", "本机 T3 地址"),
@@ -154,29 +255,23 @@ async function promptInput(
         "请输入本机 T3 地址，不要附带路径。",
       ),
   });
-  const channel = await select({
+  const saved =
+    previous?.origin === new URL(origin).origin &&
+    previous.environmentId === environmentId
+      ? previous
+      : undefined;
+  const channel = await select<Channel>({
     message: t("Notification channel", "通知渠道"),
-    choices: ["Slack", "Telegram"],
-    default: previous?.telegram ? "Telegram" : "Slack",
+    choices: [
+      { name: "Slack", value: "slack" },
+      { name: "Telegram", value: "telegram" },
+    ],
+    default: saved ? selected(saved) : "slack",
   });
-  const destination =
-    channel === "Telegram"
-      ? await promptTelegram(
-          previous?.origin === new URL(origin).origin,
-          previous?.telegram,
-        )
-      : {
-          slackWebhook: await secretPrompt(
-            t("Slack webhook", "Slack Webhook"),
-            (value) =>
-              webhook.safeParse(value).success ||
-              t(
-                "Enter a valid Slack webhook URL.",
-                "请输入有效的 Slack Webhook 地址。",
-              ),
-            previous?.slackWebhook,
-          ),
-        };
+  const { fields: destination, confirmedBinding } = await promptChannel(
+    channel,
+    saved,
+  );
   const resultDelaySeconds = await delayPrompt(
     t("Result delay in seconds", "结果等待秒数"),
     previous?.resultDelaySeconds ?? defaults.resultDelaySeconds,
@@ -185,8 +280,7 @@ async function promptInput(
     t("Request delay in seconds", "请求等待秒数"),
     previous?.inputDelaySeconds ?? defaults.inputDelaySeconds,
   );
-  const saved =
-    previous?.origin === new URL(origin).origin ? previous : undefined;
+
   if (!saved?.eventsToken)
     console.log(
       t(
@@ -214,16 +308,118 @@ async function promptInput(
     saved?.eventsToken,
   );
   return {
-    origin,
-    ...destination,
-    resultDelaySeconds,
-    inputDelaySeconds,
-    stateToken,
-    eventsToken,
+    confirmedBinding,
+    fields: {
+      origin,
+      slackWebhook: saved?.slackWebhook,
+      telegram: saved?.telegram,
+      activeChannel: channel,
+      ...destination,
+      resultDelaySeconds,
+      inputDelaySeconds,
+      stateToken,
+      eventsToken,
+    },
   };
 }
 
-export async function configure(stdin: boolean) {
+function invalid(field?: string) {
+  return new CliError(
+    t(
+      `Invalid configuration. Check ${field || "the input fields"}.`,
+      `配置无效，请检查 ${field || "输入字段"}。`,
+    ),
+  );
+}
+
+function checkChannel(
+  config: Settings,
+  target: Channel,
+  confirmedBinding?: string,
+) {
+  if (!separateReplyToken(config))
+    throw new CliError(
+      t("Use a separate MCP reply token.", "请使用独立的 MCP 回复 Token。"),
+    );
+  if (target === "slack") {
+    resolveConfig(config, target);
+    return;
+  }
+  const source = config.telegram;
+  if (!source) throw invalid("telegram");
+  const bot = resolveTelegram(source, config.envFile);
+  config.replyBinding = undefined;
+  if (!bot.replyToken || !usesReferences(source)) return;
+  if (bot.chatId.startsWith("-"))
+    throw invalid(
+      typeof source.chatId === "string"
+        ? "telegram.chatId"
+        : `telegram.chatId (${source.chatId.env})`,
+    );
+  // An envFile can change between the interactive confirmation and the final save.
+  const binding = replyBinding(bot);
+  if (confirmedBinding && binding !== confirmedBinding)
+    throw new CliError(
+      t(
+        "Telegram destination changed. Confirm it again.",
+        "Telegram 目标已改变，请重新确认。",
+      ),
+    );
+  config.replyBinding = binding;
+}
+
+async function configureChannel(stdin: boolean, channel: Channel) {
+  const { config, revision } = requireSettings();
+  const { fields, confirmedBinding } = stdin
+    ? { fields: await readInput(), confirmedBinding: undefined }
+    : await promptChannel(channel, config);
+  const shape =
+    channel === "slack"
+      ? z.strictObject({
+          slackWebhook: slackSource,
+          envFile: envPath.optional(),
+        })
+      : z.strictObject({
+          telegram: telegramSource,
+          envFile: envPath.optional(),
+        });
+  const patch = shape.safeParse(fields);
+  if (!patch.success) throw invalid(patch.error.issues[0]?.path.join("."));
+  if (
+    "envFile" in patch.data &&
+    patch.data.envFile !== config.envFile &&
+    otherUsesReferences(channel, config)
+  )
+    throw new CliError(
+      t(
+        "Shared envFile. Use a full configuration to change it.",
+        "另一渠道也引用了变量，请通过完整配置修改共享 envFile。",
+      ),
+    );
+  if (
+    channel === "telegram" &&
+    "telegram" in patch.data &&
+    patch.data.telegram.replyToken &&
+    config.environmentId !== (await localEnvironmentId())
+  )
+    throw new CliError(
+      t(
+        "T3 environment changed. Run t3-reminder configure.",
+        "T3 环境已更改，请运行 t3-reminder configure。",
+      ),
+    );
+  const next = { ...config, ...patch.data, activeChannel: selected(config) };
+  checkChannel(next, channel, confirmedBinding);
+  await save(next, revision);
+  console.log(
+    t(
+      `Saved ${channel}. Selected: ${next.activeChannel}. Restart to load any active changes.`,
+      `已保存 ${channel}。当前选择 ${next.activeChannel}，如修改了当前渠道请重启生效。`,
+    ),
+  );
+}
+
+export async function configure(stdin: boolean, channel?: Channel) {
   if (!stdin && (!process.stdin.isTTY || !process.stdout.isTTY))
     throw new CliError(
       t(
@@ -238,22 +434,18 @@ export async function configure(stdin: boolean) {
         "--stdin 只接受管道或重定向输入。交互终端请运行 configure。",
       ),
     );
+  if (channel) return configureChannel(stdin, channel);
   const previous = currentConfig();
-  const fields = stdin ? await readInput() : await promptInput(previous.config);
+  const environmentId = await localEnvironmentId();
+  const { fields, confirmedBinding } = stdin
+    ? { fields: await readInput(), confirmedBinding: undefined }
+    : await promptInput(previous.config, environmentId);
   const legacy =
     fields &&
     typeof fields === "object" &&
     ("stateSession" in fields || "eventsSession" in fields);
   const parsed = (legacy ? legacyInput : tokenSettings).safeParse(fields);
-  if (!parsed.success) {
-    const field = parsed.error.issues[0]?.path.join(".") || undefined;
-    throw new CliError(
-      t(
-        `Invalid configuration. Check ${String(field ?? "the input fields")}.`,
-        `配置无效，请检查 ${String(field ?? "输入字段")}。`,
-      ),
-    );
-  }
+  if (!parsed.success) throw invalid(parsed.error.issues[0]?.path.join("."));
   if (parsed.data.stateToken === parsed.data.eventsToken)
     throw new CliError(
       t(
@@ -261,17 +453,19 @@ export async function configure(stdin: boolean) {
         "stateToken 和 eventsToken 必须不同。",
       ),
     );
-  if (!separateReplyToken(parsed.data))
-    throw new CliError(
-      t("Use a separate MCP reply token.", "请使用独立的 MCP 回复 Token。"),
-    );
-  const environmentId = await localEnvironmentId();
-  await save({ ...parsed.data, environmentId }, previous.revision);
-  const channel = parsed.data.telegram ? "telegram" : "slack";
+  const next: Settings = { ...parsed.data, environmentId };
+  const active = selected(next);
+  if (active === "slack" && next.telegram?.replyToken) {
+    // An unrelated interactive Slack edit must never reauthorize a changed Telegram destination.
+    if (!stdin) next.replyBinding = previous.config?.replyBinding;
+    else checkChannel(next, "telegram");
+  }
+  checkChannel(next, active, confirmedBinding);
+  await save(next, previous.revision);
   console.log(
     t(
-      `Configuration saved. Run t3-reminder status to check T3 or t3-reminder test ${channel} to verify the channel.`,
-      `配置已保存。运行 status 检查 T3，或运行 test ${channel} 验证渠道。`,
+      `Configuration saved. Run t3-reminder status to check T3 or t3-reminder test ${active} to verify the channel.`,
+      `配置已保存。运行 status 检查 T3，或运行 test ${active} 验证渠道。`,
     ),
   );
 }

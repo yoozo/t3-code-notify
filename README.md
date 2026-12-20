@@ -43,13 +43,13 @@ t3 auth session issue --scope orchestration:read --subject mcp-client --ttl 30d 
 - **Telegram** 用户在 [@BotFather](https://t.me/BotFather) 发送 `/newbot` 创建机器人，妥善保存 Bot Token。打开新机器人的私聊并点击 Start。群聊请先把机器人加入群组并允许发言。准备目标聊天的数字 Chat ID，保留负号。
 - 如果不知道 Chat ID，可给新机器人发一条带有独特标记的消息（群聊可用发给机器人的命令），通过官方 [getUpdates](https://core.telegram.org/bots/api#getupdates) 在本机查找对应的 `message.chat.id`。仅用于没有其他接收程序或 Webhook 的机器人，避免干扰已有服务。不要把 Bot Token 提交给第三方查号网站。
 
-默认会把 AI 回复预览发送给目标聊天的所有成员。建议使用私聊或受信任的私密频道。每次只保存一个渠道，切换会替换旧渠道配置。Telegram 默认仅发送通知。私聊可选启用[单选按钮回复](#telegram-单选按钮回复)，审批仍需回到 T3 处理。
+默认会把 AI 回复预览发送给目标聊天的所有成员。建议使用私聊或受信任的私密频道。可以同时保存 Slack 和 Telegram 的设置，每次只启用一个渠道。Telegram 默认仅发送通知。私聊可选启用[单选按钮回复](#telegram-单选按钮回复)，审批仍需回到 T3 处理。
 
 ```sh
 t3-reminder configure
 ```
 
-也可以运行 `t3-reminder --lang zh configure` 使用中文提示。下表按默认英文提示的出现顺序列出填写方法。
+也可以运行 `t3-reminder --lang zh configure` 使用中文提示。Webhook、Bot Token 和 Chat ID 均可直接填写或[引用环境变量](#按变量名读取渠道配置)。
 
 | 提示                             | 填写方法                                                                                   |
 | -------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -64,7 +64,7 @@ t3-reminder configure
 | State token (cli-issued-session) | 粘贴第一条命令输出的 Token。                                                               |
 | Events token (mcp-client)        | 粘贴第二条命令输出的 Token。                                                               |
 
-只粘贴 Token 值，无需添加 `Bearer` 前缀或引号。Webhook 和 Token 输入时会被遮挡。重新配置时，若 T3 地址不变，可在任一标有「回车沿用」的 Token 提示处直接按回车保留原值，或粘贴新值替换。更换 T3 地址后需重新输入两份 Token。程序把它们和 Webhook 以明文保存在当前用户的私有配置文件中，供前台和登录后台读取。请保护数据目录及备份。
+只粘贴 Token 值，无需添加 `Bearer` 前缀或引号。Webhook 和 Token 输入时会被遮挡。重新配置时，若 T3 地址和环境均未变，可在任一标有「回车沿用」的 Token 提示处直接按回车保留原值，或粘贴新值替换。更换 T3 地址后需重新输入两份 Token。直接填写的值会以明文保存在当前用户的私有配置文件中，切走后仍会保留。请保护数据目录及备份。
 
 ### 4. 检查连接并发送测试消息
 
@@ -88,6 +88,52 @@ t3-reminder run
 保持终端打开，按 `Ctrl+C` 停止。如果想关闭终端后继续接收提醒，可改用下方的 macOS 后台服务。同一数据目录只能运行一个提醒进程。
 
 **验证第一条自动提醒**时，在 T3 发起一轮新任务，然后切到其他会话。等这轮回复完成，再等满配置的时间。如果一直没打开原会话，所选渠道就会收到提醒。程序只跟踪本次运行期间的新事项，退出或重启会清空待发提醒。
+
+## 添加和切换推送渠道
+
+已有单渠道配置可以直接使用。假设当前使用 Slack，先单独添加 Telegram，再按需切换。
+
+```sh
+t3-reminder configure --channel telegram
+t3-reminder switch telegram
+t3-reminder status
+t3-reminder switch slack
+```
+
+- `configure --channel slack` 或 `configure --channel telegram` 只更新对应渠道，保留当前选择、另一个渠道、两份 T3 授权、等待时间和模板。首次使用先运行 `configure`。更新正在使用的渠道后需要重启。
+- `switch` 检查目标配置和引用的变量，不发送消息。目标缺失或校验失败时保留原选择。要验证实际投递，可显式运行 `test slack` 或 `test telegram`，测试任一已配置渠道都不会改变当前选择。
+- macOS 上，切换会自动重启正在运行的登录后台并确认加载结果。**重启会清空待发提醒，已发出的旧按钮会失效**，已经开始发送的消息仍可能到达原渠道。无法确认时程序尝试恢复原选择和后台，遇到并发修改不会覆盖新配置。恢复失败时请检查 `status` 和 `service`，核对配置后重新启用后台。
+- 后台未运行时，选择在下次启动生效。前台运行的进程需要手动重启。重复选择同一渠道不会触发重启。
+- `status --json` 和 `switch <渠道> --json` 的 `configuredChannels` 列出已配置渠道，`activeChannel` 是保存的选择，`loadedChannel` 是进程实际加载的渠道。`loadState` 可为 `loaded`（匹配当前配置版本）、`restart-required`（仍在使用旧配置）、`stopped`（未运行）或 `unknown`（无法确认）。仅编辑未启用渠道也会产生新配置版本。变量本身轮换不会改变这个版本号。
+
+## 按变量名读取渠道配置
+
+每项独立选择直接输入或变量引用。已经有 Slack 配置时，可以用下面的命令保存两个变量名。请先在当前环境中提供对应的值。
+
+```sh
+t3-reminder configure --channel telegram --stdin <<'JSON'
+{
+  "telegram": {
+    "botToken": { "env": "MY_BOT_TOKEN" },
+    "chatId": { "env": "MY_CHAT_ID" }
+  }
+}
+JSON
+```
+
+Slack 可传入 `{"slackWebhook":{"env":"MY_SLACK_WEBHOOK"}}`。变量名由字母、数字和下划线组成，不能以数字开头。只读指定名称，不做字符串插值。配置只保存引用，运行时只读取所选渠道需要的变量，缺失、空白或格式错误会提示对应字段和变量名。两份 T3 只读 Token 和可选的回复 Token 仍须直接填写。
+
+**macOS 登录后台不会自动加载终端的 `~/.zshrc`。** 默认从进程环境取值。如果只有终端能读到这些变量，可在配置时指定私有文件的绝对路径，例如 `"envFile": "/Users/me/.config/t3-reminder/notify.env"`。该项与 `telegram`、`slackWebhook` 同级。下面是文件内容示例。
+
+```dotenv
+MY_BOT_TOKEN=123456:REPLACE_ME
+MY_CHAT_ID=123456789
+MY_SLACK_WEBHOOK=https://hooks.slack.com/services/TEAM/CHANNEL/SECRET
+```
+
+- 指定文件后，所有引用只从该文件读取，前台和后台使用同一来源。程序用 Node 的 `util.parseEnv` 解析，不执行 Shell 命令。另一渠道也使用变量时，单独配置渠道不会更改共享来源。要更改共享路径，请使用完整的 `configure --stdin`。
+- 文件由你维护，仍为明文，请勿提交。使用不超过 64 KiB 的普通文件，macOS 和 Linux 上须归当前用户所有，建议权限 `0600`，不要用符号链接。Windows 上请限制文件访问权限。更新值后重启前台或后台，无需重新配置。
+- 修改变量可能改变提醒接收者，请先确认新目标可信。启用 Telegram 按钮回复后，如果引用指向不同的机器人或聊天，普通提醒仍会投递到新目标，按钮回复会暂停。核对目标后运行 `configure --channel telegram` 重新确认并重启。
 
 ## Telegram 单选按钮回复
 
@@ -123,7 +169,7 @@ t3-reminder service
 
 ## 在脚本中使用
 
-`status`、`service` 及其子命令、`test slack` 和 `test telegram` 支持在命令后加 `--json`。例如 `t3-reminder status --json` 的 `snapshot.ok` 和 `events.ok` 分别表示两项连接检查是否通过。`t3-reminder service --json` 的 `running` 表示后台进程是否在运行。JSON 使用固定英文字段，无终端颜色。普通终端可设置 `NO_COLOR=1` 关闭颜色。渠道测试即使带有 `--json` 也会真实发送测试消息。
+`status`、`switch <渠道>`、`service` 及其子命令、`test slack` 和 `test telegram` 支持在命令后加 `--json`。例如 `t3-reminder status --json` 的 `snapshot.ok` 和 `events.ok` 分别表示两项连接检查是否通过。`t3-reminder service --json` 的 `running` 表示后台进程是否在运行。JSON 使用固定英文字段，无终端颜色。普通终端可设置 `NO_COLOR=1` 关闭颜色。渠道测试即使带有 `--json` 也会真实发送测试消息。
 
 自动化配置可用 `t3-reminder configure --stdin` 通过受保护的管道传入以下结构的 JSON。请替换示例地址和占位值，不要把真实密钥写进命令行参数或提交到仓库。
 
@@ -138,7 +184,7 @@ t3-reminder service
 }
 ```
 
-使用 Telegram 时，使用下方配置，Chat ID 要用字符串。请勿同时填写 `slackWebhook` 和 `telegram`。
+Telegram 单渠道的完整配置示例如下，直接填写 Chat ID 时要用字符串。
 
 ```json
 {
@@ -149,7 +195,7 @@ t3-reminder service
 }
 ```
 
-两个渠道都可省略等待时间，使用默认值。旧版成对的 `stateSession` 和 `eventsSession` 仍可导入。
+**不带 `--channel` 的 `configure --stdin` 会覆盖整份配置**，遗漏的渠道将被移除。可以同时填写 `slackWebhook` 和 `telegram`，此时必须加上 `"activeChannel": "slack"` 或 `"activeChannel": "telegram"`。两个渠道都可省略等待时间，使用默认值。旧版成对的 `stateSession` 和 `eventsSession` 仍可导入。
 
 ## 调整提醒
 
