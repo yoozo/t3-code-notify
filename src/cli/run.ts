@@ -10,20 +10,51 @@ import {
 import { poll } from "../t3/client.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ReminderStore } from "../storage/reminders.js";
+import { sendTelegram } from "../channels/telegram.js";
+import { telegramMessage } from "../channels/telegram-message.js";
 import type { Sender } from "../channels/channel.js";
-import { loadTemplates } from "../templates.js";
+import { loadTemplates, type Templates } from "../templates.js";
 import { slackMessage } from "../channels/slack-message.js";
 import { postSlack, sendSlack } from "../channels/slack.js";
 import {
   alertAuthorization,
   authorizationPaused,
 } from "../reminders/authorization.js";
+import { createReplies } from "../reminders/replies.js";
 import { requestRules } from "../reminders/requests.js";
 import { runRules } from "../reminders/runs.js";
 import { snapshots } from "../reminders/recovery.js";
 import { work } from "../reminders/worker.js";
 
+function destination({ telegram, slackWebhook }: Config) {
+  if (telegram)
+    return {
+      id: "telegram",
+      sendText: (text: string) => sendTelegram(telegram, text),
+      sender:
+        (templates: Templates): Sender =>
+        (notice) =>
+          sendTelegram(
+            telegram,
+            telegramMessage(notice, templates, Boolean(telegram.replyToken)),
+          ),
+    };
+  if (slackWebhook)
+    return {
+      id: "slack",
+      sendText: (text: string) => sendSlack(slackWebhook, text),
+      sender:
+        (templates: Templates): Sender =>
+        (notice) =>
+          postSlack(slackWebhook, slackMessage(notice, templates)),
+    };
+  throw new CliError(
+    t("No notification channel configured.", "未配置通知渠道。"),
+  );
+}
+
 export async function run(config: Config) {
+  const channel = destination(config);
   const controller = new AbortController();
   const stop = () => controller.abort();
   const release = await lockfile
@@ -51,17 +82,13 @@ export async function run(config: Config) {
             "请运行 t3-reminder configure 输入新 Token 并重启。",
           ),
         );
-      await runQueue(config, controller.signal);
+      await runQueue(config, controller.signal, channel);
     } catch (error) {
       if (!(error instanceof AuthorizationError)) throw error;
       console.error(
         t(`Reminders paused: ${error.message}`, `提醒已暂停：${error.message}`),
       );
-      await alertAuthorization(
-        config,
-        (text) => sendSlack(config.slackWebhook, text),
-        controller.signal,
-      );
+      await alertAuthorization(config, channel.sendText, controller.signal);
       while (!controller.signal.aborted) {
         try {
           await sleep(60000, undefined, { signal: controller.signal });
@@ -76,22 +103,39 @@ export async function run(config: Config) {
     await release();
   }
 }
-async function runQueue(config: Config, signal: AbortSignal) {
+async function runQueue(
+  config: Config,
+  signal: AbortSignal,
+  channel: ReturnType<typeof destination>,
+) {
   const templates = loadTemplates();
-  const channels: Record<string, Sender> = {
-    slack: (notice) =>
-      postSlack(config.slackWebhook, slackMessage(notice, templates)),
-  };
+  const send = channel.sender(templates);
   const startedAt = Date.now();
-  const queue = new ReminderStore(Object.keys(channels), startedAt);
+  const stop = new AbortController();
+  const replies = config.telegram?.replyToken
+    ? createReplies(
+        config,
+        config.telegram,
+        config.telegram.replyToken,
+        templates,
+        AbortSignal.any([signal, stop.signal]),
+      )
+    : undefined;
+  const queue = new ReminderStore([channel.id], startedAt, replies?.resolved);
   const runs = runRules(config, templates.result.showPreview),
     requests = requestRules(config);
-  await work({
-    rules: [runs, requests],
-    queue,
-    snapshots: snapshots(config, startedAt),
-    poll: (name, cursor) => poll(config, name, cursor),
-    send: async (channel, notice) => channels[channel](notice),
-    signal,
-  });
+  try {
+    await work({
+      rules: [runs, requests],
+      queue,
+      snapshots: snapshots(config, startedAt),
+      poll: (name, cursor) => poll(config, name, cursor),
+      send: (_channel, notice) =>
+        replies ? replies.send(notice, send) : send(notice),
+      signal,
+    });
+  } finally {
+    stop.abort();
+    await replies?.running;
+  }
 }

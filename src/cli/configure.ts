@@ -1,10 +1,14 @@
 import { t } from "../language.js";
 import { getStreamAsBuffer, MaxBufferError } from "get-stream";
-import { input, number, password } from "@inquirer/prompts";
+import { input, number, password, select, confirm } from "@inquirer/prompts";
 import { z } from "zod";
 import {
   CliError,
   tokenSettings,
+  separateReplyToken,
+  telegramSettings,
+  type Telegram,
+  webhook,
   token,
   settingsSchema,
   defaults,
@@ -20,7 +24,7 @@ const session = z.object({
   scopes: z.tuple([z.literal("orchestration:read")]),
 });
 const legacyInput = settingsSchema
-  .extend({
+  .safeExtend({
     stateSession: session.extend({ subject: z.literal("cli-issued-session") }),
     eventsSession: session.extend({ subject: z.literal("mcp-client") }),
   })
@@ -90,6 +94,53 @@ function delayPrompt(message: string, seconds: number) {
   });
 }
 
+async function promptTelegram(sameOrigin: boolean, previous?: Telegram) {
+  console.log(
+    t(
+      "Reply previews are on by default. Use a trusted chat.",
+      "默认发送回复预览，请选择可信的聊天。",
+    ),
+  );
+  const botToken = await secretPrompt(
+    "Telegram Bot Token",
+    (value) =>
+      telegramSettings.shape.botToken.safeParse(value).success ||
+      t("Enter a valid Bot Token.", "请输入有效的 Bot Token。"),
+    previous?.botToken,
+  );
+  const chatId = await input({
+    message: "Telegram Chat ID",
+    default: previous?.chatId,
+    validate: (value) =>
+      telegramSettings.shape.chatId.safeParse(value).success ||
+      t("Enter a numeric Chat ID.", "请输入数字形式的 Chat ID。"),
+  });
+  const reusable =
+    sameOrigin && botToken === previous?.botToken && chatId === previous.chatId
+      ? previous.replyToken
+      : undefined;
+  const enabled =
+    !chatId.startsWith("-") &&
+    (await confirm({
+      message: t(
+        "Enable single-choice replies? Use a dedicated private bot. Questions will be sent to Telegram and an operation token is required.",
+        "启用单选按钮回复？请使用专属机器人私聊。题目将发送至 Telegram，需要 T3 操作权限。",
+      ),
+      default: Boolean(reusable),
+    }));
+  const replyToken = enabled
+    ? await secretPrompt(
+        t(
+          "Reply token (mcp-client, orchestration:operate)",
+          "回复 Token（mcp-client，orchestration:operate）",
+        ),
+        validToken,
+        reusable,
+      )
+    : undefined;
+  return { telegram: { botToken, chatId, replyToken } };
+}
+
 async function promptInput(
   previous: ReturnType<typeof currentConfig>["config"],
 ) {
@@ -103,16 +154,29 @@ async function promptInput(
         "请输入本机 T3 地址，不要附带路径。",
       ),
   });
-  const slackWebhook = await secretPrompt(
-    t("Slack webhook", "Slack Webhook"),
-    (value) =>
-      settingsSchema.shape.slackWebhook.safeParse(value).success ||
-      t(
-        "Enter a valid Slack webhook URL.",
-        "请输入有效的 Slack Webhook 地址。",
-      ),
-    previous?.slackWebhook,
-  );
+  const channel = await select({
+    message: t("Notification channel", "通知渠道"),
+    choices: ["Slack", "Telegram"],
+    default: previous?.telegram ? "Telegram" : "Slack",
+  });
+  const destination =
+    channel === "Telegram"
+      ? await promptTelegram(
+          previous?.origin === new URL(origin).origin,
+          previous?.telegram,
+        )
+      : {
+          slackWebhook: await secretPrompt(
+            t("Slack webhook", "Slack Webhook"),
+            (value) =>
+              webhook.safeParse(value).success ||
+              t(
+                "Enter a valid Slack webhook URL.",
+                "请输入有效的 Slack Webhook 地址。",
+              ),
+            previous?.slackWebhook,
+          ),
+        };
   const resultDelaySeconds = await delayPrompt(
     t("Result delay in seconds", "结果等待秒数"),
     previous?.resultDelaySeconds ?? defaults.resultDelaySeconds,
@@ -151,7 +215,7 @@ async function promptInput(
   );
   return {
     origin,
-    slackWebhook,
+    ...destination,
     resultDelaySeconds,
     inputDelaySeconds,
     stateToken,
@@ -182,7 +246,7 @@ export async function configure(stdin: boolean) {
     ("stateSession" in fields || "eventsSession" in fields);
   const parsed = (legacy ? legacyInput : tokenSettings).safeParse(fields);
   if (!parsed.success) {
-    const field = parsed.error.issues[0]?.path[0];
+    const field = parsed.error.issues[0]?.path.join(".") || undefined;
     throw new CliError(
       t(
         `Invalid configuration. Check ${String(field ?? "the input fields")}.`,
@@ -197,12 +261,17 @@ export async function configure(stdin: boolean) {
         "stateToken 和 eventsToken 必须不同。",
       ),
     );
+  if (!separateReplyToken(parsed.data))
+    throw new CliError(
+      t("Use a separate MCP reply token.", "请使用独立的 MCP 回复 Token。"),
+    );
   const environmentId = await localEnvironmentId();
   await save({ ...parsed.data, environmentId }, previous.revision);
+  const channel = parsed.data.telegram ? "telegram" : "slack";
   console.log(
     t(
-      "Configuration saved. Run t3-reminder status to check T3 or t3-reminder test slack to verify the channel.",
-      "配置已保存。运行 status 检查 T3，或运行 test slack 验证频道。",
+      `Configuration saved. Run t3-reminder status to check T3 or t3-reminder test ${channel} to verify the channel.`,
+      `配置已保存。运行 status 检查 T3，或运行 test ${channel} 验证渠道。`,
     ),
   );
 }

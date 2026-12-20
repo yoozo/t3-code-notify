@@ -23,6 +23,7 @@ export class ReminderStore {
   constructor(
     private channels: readonly string[],
     private startedAt = Date.now(),
+    private onResolved?: (threadId: string, requestId: string) => void,
   ) {}
   cursor(name: string) {
     return this.cursors.get(name) ?? null;
@@ -34,6 +35,8 @@ export class ReminderStore {
     let added = false;
     for (const change of changes) {
       if ("add" in change && change.add.occurredAt < this.startedAt) continue;
+      if ("cancel" in change && change.cancel.kind === "request")
+        this.onResolved?.(change.cancel.threadId, change.cancel.id);
       for (const channel of this.channels) {
         if (this.limits.get(channel) === Infinity) continue;
         if ("cancel" in change) {

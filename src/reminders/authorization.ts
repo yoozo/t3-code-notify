@@ -16,7 +16,11 @@ function key(config: Config) {
         config.origin,
         config.stateToken,
         config.eventsToken,
-        config.slackWebhook,
+        config.slackWebhook ??
+          (config.telegram && {
+            botToken: config.telegram.botToken,
+            chatId: config.telegram.chatId,
+          }),
       ]),
     )
     .digest("hex");
@@ -80,15 +84,15 @@ export async function alertAuthorization(
       if (result === "invalid-message")
         console.error(
           t(
-            "Slack rejected the alert format. Reminders remain paused.",
-            "Slack 拒收了授权告警的消息格式。提醒仍已暂停。",
+            "The channel rejected the alert format. Reminders remain paused.",
+            "通知渠道拒收了授权告警的消息格式。提醒仍已暂停。",
           ),
         );
       else if (result === "rejected")
         console.error(
           t(
-            "Slack rejected the authorization alert. Check the webhook. Reminders remain paused.",
-            "Slack 拒收授权告警，请检查 Webhook。提醒仍已暂停。",
+            "The channel rejected the authorization alert. Check channel settings. Reminders remain paused.",
+            "通知渠道拒收授权告警，请检查渠道配置。提醒仍已暂停。",
           ),
         );
       return;

@@ -31,7 +31,7 @@ export const originSchema = z
   })
   .transform((value) => new URL(value).origin);
 
-const webhook = z.url().refine((value) => {
+export const webhook = z.url().refine((value) => {
   const url = URL.parse(value);
   if (!url) return false;
   return (
@@ -53,30 +53,64 @@ export const token = z
   .refine((value) => !value.startsWith("{") && !value.startsWith('"'));
 const seconds = z.int().nonnegative();
 export const defaults = { resultDelaySeconds: 300, inputDelaySeconds: 60 };
-export const settingsSchema = z.strictObject({
-  origin: originSchema,
-  slackWebhook: webhook,
-  resultDelaySeconds: seconds.default(defaults.resultDelaySeconds),
-  inputDelaySeconds: seconds.default(defaults.inputDelaySeconds),
-});
-export const tokenSettings = settingsSchema.extend({
+export const telegramSettings = z
+  .strictObject({
+    botToken: z
+      .string()
+      .max(256)
+      .regex(/^[1-9]\d*:[\w-]+$/),
+    replyToken: token.optional(),
+    chatId: z.string().regex(/^-?[1-9]\d{0,15}$/),
+  })
+  .refine((s) => !s.replyToken || !s.chatId.startsWith("-"), {
+    path: ["chatId"],
+  });
+export type Telegram = z.infer<typeof telegramSettings>;
+export const settingsSchema = z
+  .strictObject({
+    origin: originSchema,
+    slackWebhook: webhook.optional(),
+    telegram: telegramSettings.optional(),
+    resultDelaySeconds: seconds.default(defaults.resultDelaySeconds),
+    inputDelaySeconds: seconds.default(defaults.inputDelaySeconds),
+  })
+  .refine((s) => Boolean(s.slackWebhook) !== Boolean(s.telegram), {
+    path: ["slackWebhook / telegram"],
+  });
+export function separateReplyToken(s: {
+  telegram?: Telegram;
+  stateToken: string;
+  eventsToken?: string;
+}) {
+  const reply = s.telegram?.replyToken;
+  return (
+    !reply ||
+    (reply !== s.stateToken &&
+      reply !== s.eventsToken &&
+      reply !== s.telegram?.botToken)
+  );
+}
+export const tokenSettings = settingsSchema.safeExtend({
   stateToken: token,
   eventsToken: token,
 });
-const configSchema = tokenSettings.extend({
+const configSchema = tokenSettings.safeExtend({
   environmentId: z.string().min(1).optional(),
 });
 export type Config = z.infer<typeof configSchema>;
 
 // Old single-token files are editable, but cannot be used to run reminders.
-const savedConfig = configSchema
-  .extend({
+const savedConfig = settingsSchema
+  .safeExtend({
+    environmentId: configSchema.shape.environmentId,
+    stateToken: token,
     eventsToken: token.optional(),
     stateExpiresAt: z.unknown().optional(),
     eventsExpiresAt: z.unknown().optional(),
   })
   .transform(({ stateExpiresAt, eventsExpiresAt, ...config }) => config)
-  .refine((s) => s.stateToken !== s.eventsToken);
+  .refine((s) => s.stateToken !== s.eventsToken)
+  .refine(separateReplyToken);
 
 export function dataPath() {
   return (

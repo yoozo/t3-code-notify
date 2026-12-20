@@ -50,11 +50,16 @@ export function requestRules(config: Config): Rules {
         item.threadId,
         item.id,
       );
-      if (status !== "pending")
+      if (status === "terminal" || status === "unknown")
         return status === "terminal" ? "cancel" : "wait";
       const { location } = await readNoticeContext(config, item.threadId);
       return {
         ...location,
+        ...(status === "pending-question" &&
+          item.category === "question" &&
+          config.telegram?.replyToken && {
+            request: { threadId: item.threadId, requestId: item.id },
+          }),
         category: item.category,
         occurredAt: item.occurredAt,
       };

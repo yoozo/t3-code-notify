@@ -97,3 +97,29 @@ test("definitely unsent alerts can retry after restart; lost receipts cannot", a
   await alertAuthorization(config, send, new AbortController().signal, dir);
   assert.equal(attempts, 2);
 });
+
+test("changing the optional Reply Token does not reset the read authorization pause", async (t) => {
+  const dir = directory(t);
+  const telegram = { botToken: "123:PRIVATE-BOT", chatId: "123" };
+  const base = { ...config, slackWebhook: undefined, telegram };
+  await alertAuthorization(
+    base,
+    async () => "confirmed",
+    new AbortController().signal,
+    dir,
+  );
+  assert.equal(
+    authorizationPaused(
+      { ...base, telegram: { ...telegram, replyToken: "PRIVATE-REPLY" } },
+      dir,
+    ),
+    true,
+  );
+  assert.equal(
+    authorizationPaused(
+      { ...base, telegram: { ...telegram, chatId: "321" } },
+      dir,
+    ),
+    false,
+  );
+});

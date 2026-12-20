@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+
 import {
-  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -11,11 +10,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+
 import test from "node:test";
 
-const launchctl = new URL("../fixtures/launchctl.mjs", import.meta.url).href;
-const entry = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
+import { entry, fixture, serverFor } from "../fixtures/cli.mjs";
 function session(subject, token) {
   return {
     subject,
@@ -31,64 +29,6 @@ const settings = {
   eventsSession: session("mcp-client", "PRIVATE-EVENTS"),
   slackWebhook: "https://hooks.slack.com/services/T123/B123/PRIVATE-WEBHOOK",
 };
-
-async function fixture(t, directory, platform) {
-  const dir = directory ?? (await mkdtemp(join(tmpdir(), "notify-test-")));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const home = join(dir, "host");
-  await mkdir(join(home, "userdata"), { recursive: true });
-  await writeFile(
-    join(home, "userdata/environment-id"),
-    "fixture-environment\n",
-  );
-  const runtime = join(home, "userdata/server-runtime.json");
-  return async (args, data, env = {}, preload, onSpawn) => {
-    if (data?.origin && URL.canParse(data.origin))
-      await writeFile(
-        runtime,
-        JSON.stringify({ origin: data.origin, pid: process.pid }),
-      );
-    const cwd = await mkdtemp(join(dir, "run-"));
-    const child = spawn(
-      process.execPath,
-      [
-        "--import",
-        launchctl,
-        ...(preload ? ["--import", preload] : []),
-        entry,
-        ...args,
-      ],
-      {
-        cwd,
-        stdio: ["pipe", "pipe", "pipe", "ipc"],
-        env: {
-          ...process.env,
-          HOME: dir,
-          USERPROFILE: dir,
-          ...(platform && { FAKE_PLATFORM: platform }),
-          T3_NOTIFY_DATA_DIR: dir,
-          T3CODE_HOME: home,
-          T3_NOTIFY_LANG: "zh",
-          ...env,
-        },
-      },
-    );
-    onSpawn?.(child);
-    let output = "";
-    for (const stream of [child.stdout, child.stderr])
-      stream.on("data", (chunk) => (output += chunk));
-    child.stdin.end(data ? JSON.stringify(data) : undefined);
-    const code = await new Promise((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", (code, signal) => {
-        if (signal) output += `\nChild terminated by ${signal}`;
-        resolve(code);
-      });
-    });
-    assert.doesNotMatch(output, /PRIVATE-/);
-    return { code, output };
-  };
-}
 
 test("English is the default, --lang overrides the environment, and version matches the package", async (t) => {
   const run = await fixture(t);
@@ -189,16 +129,6 @@ test("configuration survives a new process and an invalid edit", async (t) => {
   assert.match(status.output, /127\.0\.0\.1:1/);
   assert.match(status.output, /300[\s\S]*60/);
 });
-
-async function serverFor(t, handler) {
-  const { createServer } = await import("node:http");
-  const server = createServer(handler);
-  await new Promise((resolve, reject) =>
-    server.once("error", reject).listen(0, "127.0.0.1", resolve),
-  );
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  return `http://127.0.0.1:${server.address().port}`;
-}
 
 test("status checks separate read and event credentials through actual T3 routes", async (t) => {
   const run = await fixture(t);
@@ -493,7 +423,93 @@ test("a legacy state-only config can be upgraded without starting a service or l
   assert.match((await run(["service", "restart"])).output, /未启用/);
 });
 
-test("run uses newer visit progress from preview details and sends only the still unread result", async (t) => {
+const telegramConfig = {
+  origin: settings.origin,
+  stateToken: "PRIVATE-STATE",
+  eventsToken: "PRIVATE-EVENTS",
+  telegram: { botToken: "123:PRIVATE-BOT", chatId: "-123456" },
+};
+const telegramOk = JSON.stringify({
+  ok: true,
+  result: { message_id: 1, text: "好".repeat(3000) },
+});
+
+test("Telegram configuration and test messages validate destinations, redact errors and never resend", async (t) => {
+  const run = await fixture(t);
+  const { telegram, ...base } = telegramConfig;
+  for (const bad of [
+    base,
+    { ...settings, telegram },
+    { ...base, telegram: { ...telegram, chatId: "abc" } },
+    { ...base, telegram: { ...telegram, botToken: "PRIVATE-/bad" } },
+  ]) {
+    assert.equal((await run(["configure", "--stdin"], bad)).code, 1);
+  }
+  const setup = await run(["configure", "--stdin"], telegramConfig);
+  assert.equal(setup.code, 0, setup.output);
+  assert.match(setup.output, /test telegram/);
+  assert.equal((await run(["test", "slack"])).code, 1);
+  let status,
+    description,
+    count = 0;
+  const receiver = await serverFor(t, async (req, res) => {
+    count++;
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    assert.equal(req.method, "POST");
+    assert.deepEqual(JSON.parse(raw), {
+      chat_id: telegram.chatId,
+      text: "[测试] T3 延迟提醒连接成功",
+      link_preview_options: { is_disabled: true },
+    });
+    if (!status) return req.socket.destroy();
+    res.writeHead(status);
+    res.end(
+      status === 200
+        ? telegramOk
+        : JSON.stringify({
+            ok: false,
+            error_code: status,
+            description: `PRIVATE-${description}`,
+            parameters: { retry_after: 10 },
+          }),
+    );
+  });
+  const preload = new URL("../fixtures/telegram-loopback.mjs", import.meta.url)
+    .href;
+  for (const [http, detail, code, expected] of [
+    [200, "", 0, "confirmed"],
+    [400, "chat not found", 2, "rejected"],
+    [400, "message is too long", 2, "invalid-message"],
+    [403, "blocked", 2, "rejected"],
+    [401, "Unauthorized", 2, "rejected"],
+    [429, "", 2, "limit"],
+    [503, "", 3, "unknown"],
+    [0, "", 3, "unknown"],
+  ]) {
+    status = http;
+    description = detail;
+    const before = count,
+      now = Date.now();
+    const result = await run(
+      ["test", "telegram", "--json"],
+      undefined,
+      { TEST_RECEIVER: receiver },
+      preload,
+    );
+    assert.equal(result.code, code, result.output);
+    const { delivery, ok } = JSON.parse(result.output);
+    assert.equal(ok, code === 0);
+    if (expected === "limit") assert.ok(delivery.retryAt >= now + 10000);
+    else assert.equal(delivery, expected);
+    assert.equal(count, before + 1);
+  }
+});
+
+for (const channel of ["slack", "telegram"])
+  test(`${channel} sends only the still unread result after checking preview details`, (t) =>
+    checkUnread(t, channel));
+async function checkUnread(t, channel) {
   const run = await fixture(t);
   const receipts = [];
   let visited,
@@ -607,13 +623,13 @@ test("run uses newer visit progress from preview details and sends only the stil
     let body = "";
     for await (const chunk of req) body += chunk;
     receipts.push({ at: Date.now(), text: JSON.parse(body).text });
-    res.end("ok");
+    res.end(channel === "telegram" ? telegramOk : "ok");
     if (receipts.length === 1) setTimeout(() => child.send("stop"), 150);
   });
   assert.equal(
     (
       await run(["configure", "--stdin"], {
-        ...settings,
+        ...(channel === "telegram" ? telegramConfig : settings),
         origin,
         resultDelaySeconds: 1,
       })
@@ -622,8 +638,10 @@ test("run uses newer visit progress from preview details and sends only the stil
   );
   const timer = setTimeout(() => child?.kill("SIGKILL"), 8000);
   try {
-    const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
-      .href;
+    const preload = new URL(
+      `../fixtures/${channel}-loopback.mjs`,
+      import.meta.url,
+    ).href;
     const result = await run(
       ["run"],
       undefined,
@@ -641,13 +659,18 @@ test("run uses newer visit progress from preview details and sends only the stil
     assert.doesNotMatch(result.output, /thread-a|发布检查/);
     assert.equal(receipts.length, 1);
     assert.ok(receipts[0].at >= finished + 1000);
-    assert.match(receipts[0].text, /💬 发布检查 · 回复结束/);
+    assert.match(
+      receipts[0].text,
+      channel === "telegram"
+        ? /💬 回复结束\n💭 发布检查/
+        : /💬 发布检查 · 回复结束/,
+    );
     assert.ok(receipts[0].text.includes(`发布检查完成${"好".repeat(130)}`));
     assert.doesNotMatch(receipts[0].text, /PRIVATE-/);
   } finally {
     clearTimeout(timer);
   }
-});
+}
 
 test("run waits for shell recovery and a matching thread snapshot proving it unread", async (t) => {
   let shellReads = 0;
@@ -765,7 +788,10 @@ test("run waits for shell recovery and a matching thread snapshot proving it unr
   }
 });
 
-test("run cancels one request and sends only its sibling's short reminder after the input delay", async (t) => {
+for (const channel of ["slack", "telegram"])
+  test(`${channel} cancels resolved requests and delays pending questions`, (t) =>
+    checkRequest(t, channel));
+async function checkRequest(t, channel) {
   const dir = await mkdtemp(join(tmpdir(), "notify-template-"));
   const run = await fixture(t, dir);
   await writeFile(
@@ -855,19 +881,21 @@ test("run cancels one request and sends only its sibling's short reminder after 
     let body = "";
     for await (const chunk of req) body += chunk;
     messages.push({ payload: JSON.parse(body), at: Date.now() });
-    res.end("ok");
+    res.end(channel === "telegram" ? telegramOk : "ok");
     setTimeout(() => child.send("stop"), 100);
   });
   const configured = await run(["configure", "--stdin"], {
-    ...settings,
+    ...(channel === "telegram" ? telegramConfig : settings),
     origin,
     inputDelaySeconds: 1,
   });
   assert.equal(configured.code, 0, configured.output);
   const timer = setTimeout(() => child?.kill("SIGKILL"), 8000);
   try {
-    const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
-      .href;
+    const preload = new URL(
+      `../fixtures/${channel}-loopback.mjs`,
+      import.meta.url,
+    ).href;
     const result = await run(
       ["run"],
       undefined,
@@ -881,6 +909,13 @@ test("run cancels one request and sends only its sibling's short reminder after 
     assert.ok(reads >= 1);
     assert.equal(messages.length, 1);
     const { text, blocks } = messages[0].payload;
+    assert.doesNotMatch(JSON.stringify(messages[0].payload), /PRIVATE-/);
+    assert.ok(messages[0].at >= createdAt + 1000);
+    if (channel === "telegram") {
+      assert.match(text, /❓ 等待回答\n📁 我的项目\n💭 登录页设计/);
+      assert.match(text, /请查看待回答的问题 <!channel>。/);
+      return;
+    }
     assert.match(text, /^❓ 登录页设计 · 等待回答\n/);
     assert.deepEqual(blocks[0], { type: "divider" });
     assert.match(blocks[3].elements[0].text, /我的项目 · /);
@@ -895,12 +930,10 @@ test("run cancels one request and sends only its sibling's short reminder after 
       { type: "text", text: "请查看待回答的问题 <!channel>。" },
     ]);
     assert.match(text, /&lt;!channel&gt;/);
-    assert.doesNotMatch(JSON.stringify(messages[0].payload), /PRIVATE-/);
-    assert.ok(messages[0].at >= createdAt + 1000);
   } finally {
     clearTimeout(timer);
   }
-});
+}
 
 test("each new run skips pre-start pending requests and results, including the previous session's", async (t) => {
   const invoke = await fixture(t);
@@ -1147,7 +1180,10 @@ for (const gapType of ["截断", "断线重连"])
     },
   );
 
-test("T3 refusal pauses reminders and alerts once per token pair across restarts", async (t) => {
+for (const channel of ["slack", "telegram"])
+  test(`${channel} alerts once on T3 refusal across restarts`, (t) =>
+    checkAuthAlert(t, channel));
+async function checkAuthAlert(t, channel) {
   const run = await fixture(t);
   let alerts = 0;
   const receiver = await serverFor(t, async (req, res) => {
@@ -1157,18 +1193,25 @@ test("T3 refusal pauses reminders and alerts once per token pair across restarts
     assert.match(text, /提醒已暂停.*configure/);
     assert.doesNotMatch(body, /PRIVATE-/);
     alerts++;
-    res.end("ok");
+    res.end(channel === "telegram" ? telegramOk : "ok");
   });
   const origin = await serverFor(t, (_req, res) => {
     res.writeHead(401, { "content-type": "application/json" });
     res.end("{}");
   });
   assert.equal(
-    (await run(["configure", "--stdin"], { ...settings, origin })).code,
+    (
+      await run(["configure", "--stdin"], {
+        ...(channel === "telegram" ? telegramConfig : settings),
+        origin,
+      })
+    ).code,
     0,
   );
-  const preload = new URL("../fixtures/slack-loopback.mjs", import.meta.url)
-    .href;
+  const preload = new URL(
+    `../fixtures/${channel}-loopback.mjs`,
+    import.meta.url,
+  ).href;
   async function startPaused() {
     let child,
       stopped = false;
@@ -1207,13 +1250,15 @@ test("T3 refusal pauses reminders and alerts once per token pair across restarts
   assert.match(paused.output, /提醒已暂停/);
   // A user-supplied replacement token has a distinct alert fingerprint.
   await run(["configure", "--stdin"], {
-    ...settings,
+    ...(channel === "telegram" ? telegramConfig : settings),
     origin,
-    stateSession: session("cli-issued-session", "PRIVATE-NEW"),
+    ...(channel === "telegram"
+      ? { stateToken: "PRIVATE-NEW" }
+      : { stateSession: session("cli-issued-session", "PRIVATE-NEW") }),
   });
   await startPaused();
   assert.equal(alerts, 2);
-});
+}
 
 test("service enable registers the configured run entry for this login", async (t) => {
   const run = await fixture(t, undefined, "darwin");

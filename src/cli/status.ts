@@ -1,5 +1,6 @@
 import { serviceStatus } from "../autostart/launch-agent.js";
 import type { Config } from "../config.js";
+import { replyStatus } from "../reminders/replies.js";
 import { status } from "../t3/status.js";
 import { authorizationPaused } from "../reminders/authorization.js";
 import { json, t } from "../language.js";
@@ -57,10 +58,13 @@ export function showService(state: ServiceState, feedback?: string) {
 }
 
 export async function showStatus(config: Config) {
-  const { snapshot, events } = await status(config);
+  const [{ snapshot, events }, replies] = await Promise.all([
+    status(config),
+    replyStatus(config),
+  ]);
   const paused = authorizationPaused(config);
   const service = process.platform === "darwin" ? serviceStatus() : null;
-  const ok = snapshot.ok && events.ok && !paused;
+  const ok = snapshot.ok && events.ok && !paused && (replies?.ok ?? true);
   if (json) {
     console.log(
       JSON.stringify({
@@ -70,6 +74,7 @@ export async function showStatus(config: Config) {
         origin: config.origin,
         resultDelaySeconds: config.resultDelaySeconds,
         inputDelaySeconds: config.inputDelaySeconds,
+        replies,
         snapshot,
         events,
         paused,
@@ -94,6 +99,13 @@ export async function showStatus(config: Config) {
   ] as const) {
     row(label, indicator(probe.ok ? "ok" : "error", probe.message));
   }
+  if (config.telegram)
+    row(
+      t("Button replies", "按钮回复"),
+      replies
+        ? indicator(replies.ok ? "ok" : "error", replies.message)
+        : t("Disabled", "未启用"),
+    );
   if (paused)
     console.log(
       indicator(

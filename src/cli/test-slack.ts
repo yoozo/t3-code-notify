@@ -1,9 +1,11 @@
 import { testSlack } from "../channels/slack.js";
-import type { Config } from "../config.js";
+import { CliError, type Config } from "../config.js";
 import { json, t } from "../language.js";
 import { indicator, printError } from "./output.js";
 
 export async function runSlackTest(config: Config) {
+  if (!config.slackWebhook)
+    throw new CliError(t("Slack is not configured.", "尚未配置 Slack。"));
   const delivery = await testSlack(config.slackWebhook);
   if (json) {
     console.log(JSON.stringify({ ok: delivery === "confirmed", delivery }));

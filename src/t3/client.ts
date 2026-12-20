@@ -73,6 +73,7 @@ export async function rpc(
   config: Config,
   method: string,
   params: Record<string, unknown> = {},
+  credential = config.eventsToken,
 ) {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -106,7 +107,7 @@ export async function rpc(
       result: z.record(z.string(), z.unknown()),
     })
     .parse(
-      await json(config, "/mcp", config.eventsToken, {
+      await json(config, "/mcp", credential, {
         method: "POST",
         headers,
         body: JSON.stringify(body),

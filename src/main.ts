@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { CliError, currentConfig } from "./config.js";
+import { runTelegramTest } from "./cli/test-telegram.js";
 import { runSlackTest } from "./cli/test-slack.js";
 import { showService, showStatus } from "./cli/status.js";
 import { labelWidth, printError, version } from "./cli/output.js";
@@ -88,8 +89,8 @@ async function main() {
     .command("configure")
     .description(
       t(
-        "Configure Slack and two user-provided T3 tokens",
-        "配置 Slack，输入两份自行生成的 T3 Token",
+        "Configure Slack or Telegram and two user-provided T3 tokens",
+        "配置 Slack 或 Telegram，输入两份自行生成的 T3 Token",
       ),
     )
     .option(
@@ -99,8 +100,8 @@ async function main() {
     .addHelpText(
       "after",
       t(
-        "\nGenerate two distinct T3 tokens with only orchestration:read. You manage their expiry.\nFor --stdin, supply origin, slackWebhook, stateToken (cli-issued-session) and eventsToken (mcp-client).\nRun t3-reminder status to check both tokens.",
-        "\n请自行生成两份不同的 T3 Token，只授予 orchestration:read 权限，并自行管理有效期。\n使用 --stdin 时，请提供 origin、slackWebhook、stateToken（cli-issued-session）和 eventsToken（mcp-client）。\n配置后可运行 t3-reminder status 检查两份 Token。",
+        "\nGenerate two distinct T3 tokens with only orchestration:read. You manage their expiry.\nFor --stdin, supply origin, either slackWebhook or telegram (botToken, chatId, optional replyToken for private chats), stateToken (cli-issued-session) and eventsToken (mcp-client).\nRun t3-reminder status to check both tokens.",
+        "\n请自行生成两份不同的 T3 Token，只授予 orchestration:read 权限，并自行管理有效期。\n使用 --stdin 时，请提供 origin、slackWebhook 或 telegram（botToken、chatId，私聊可选 replyToken）、stateToken（cli-issued-session）和 eventsToken（mcp-client）。\n配置后可运行 t3-reminder status 检查两份 Token。",
       ),
     )
     .action(async ({ stdin }) => configure(Boolean(stdin)));
@@ -117,15 +118,23 @@ async function main() {
     .action(async () => {
       process.exitCode = await showStatus(requireConfig());
     });
-  cli
+  const test = cli
     .command("test")
     .description(t("Test a notification channel", "测试通知渠道"))
-    .helpCommand(t("help [command]", "help [命令]"), helpText)
+    .helpCommand(t("help [command]", "help [命令]"), helpText);
+  test
     .command("slack")
     .description(t("Send a Slack test message", "发送 Slack 测试消息"))
     .option("--json", jsonHelp)
     .action(async () => {
       process.exitCode = await runSlackTest(requireConfig());
+    });
+  test
+    .command("telegram")
+    .description(t("Send a Telegram test message", "发送 Telegram 测试消息"))
+    .option("--json", jsonHelp)
+    .action(async () => {
+      process.exitCode = await runTelegramTest(requireConfig());
     });
   const service = cli
     .command("service")

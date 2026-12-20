@@ -64,7 +64,13 @@ export function parseProjectedRequest(
 const fullThread = z.object({
   projection: z.object({
     thread: z.object({ id: z.string() }),
-    runtimeRequests: z.array(z.object({ id: z.string(), status: z.unknown() })),
+    runtimeRequests: z.array(
+      z.object({
+        id: z.string(),
+        status: z.unknown(),
+        kind: z.unknown().optional(),
+      }),
+    ),
   }),
 });
 
@@ -72,7 +78,7 @@ export async function recheckRequest(
   readFullThread: (threadId: string) => Promise<unknown>,
   threadId: string,
   requestId: string,
-): Promise<"pending" | "terminal" | "unknown"> {
+): Promise<"pending" | "pending-question" | "terminal" | "unknown"> {
   let snapshot: unknown;
   try {
     snapshot = await readFullThread(threadId);
@@ -88,6 +94,7 @@ export async function recheckRequest(
   );
   if (matches.length !== 1) return "unknown";
   const status = matches[0].status;
-  if (status === "pending") return "pending";
+  if (status === "pending")
+    return matches[0].kind === "user_input" ? "pending-question" : "pending";
   return isTerminalRequestStatus(status) ? "terminal" : "unknown";
 }

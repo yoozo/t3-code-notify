@@ -14,7 +14,7 @@ npm run test:install
 
 ## 找到要改的位置
 
-先读[目录与模块设计](docs/architecture.md)、[当前功能规格](docs/specs/reminders.md)和[术语表](GLOSSARY.md)。命令交互放在 `src/cli`；计时、复查和恢复编排放在 `src/reminders`；T3 协议读取与转换放在 `src/t3`；Slack 投递和消息格式放在 `src/channels`。
+先读[目录与模块设计](docs/architecture.md)、[当前功能规格](docs/specs/reminders.md)和[术语表](GLOSSARY.md)。命令交互放在 `src/cli`；计时、复查和恢复编排放在 `src/reminders`；T3 协议读取与转换放在 `src/t3`；Slack、Telegram 投递和消息格式放在 `src/channels`。
 
 单模块测试与源码放在一起，使用 `.test.mjs` 后缀。跨模块、进程和本地 HTTP 服务场景放在 `tests/integration`。测试读取编译后的代码，以下入口会先构建：
 
@@ -23,11 +23,11 @@ npm run test:unit
 npm run test:integration
 ```
 
-测试使用本地 T3、Slack 和 launchctl 替身、临时用户目录，不需要真实凭据，也不会注册真实登录项。运行集成测试的环境需要允许监听 `127.0.0.1`；端口权限错误应与断言失败分开排查。平台测试默认使用真实平台，只有 macOS 服务测试显式模拟 macOS。
+测试使用本地 T3、Slack、Telegram 和 launchctl 替身、临时用户目录，不需要真实凭据，也不会注册真实登录项。运行集成测试的环境需要允许监听 `127.0.0.1`；端口权限错误应与断言失败分开排查。平台测试默认使用真实平台，只有 macOS 服务测试显式模拟 macOS。
 
 ## 本地调试
 
-`npm run configure` 配置源码版本，`npm run dev` 启动源码版本；后者没有自动重载，修改代码后需要重启。这些命令会连接真实 T3 和 Slack。为避免覆盖日常配置，先使用单独的数据目录。
+`npm run configure` 配置源码版本，`npm run dev` 启动源码版本；后者没有自动重载，修改代码后需要重启。这些命令会使用本机 T3 和已配置的通知渠道。为避免覆盖日常配置，先使用单独的数据目录。
 
 macOS/Linux：
 

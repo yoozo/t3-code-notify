@@ -1,15 +1,6 @@
-import type { Notice } from "./channel.js";
+import { noticeMeta, type Notice } from "./channel.js";
 import type { Templates } from "../templates.js";
 import { markdownPreview } from "./markdown-preview.js";
-const clock = new Intl.DateTimeFormat("en", {
-  timeZone: "Asia/Shanghai",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
 export function slackMessage(notice: Notice, templates: Templates) {
   const { title, detail } = templates[notice.category];
   const preview =
@@ -29,14 +20,8 @@ export function slackMessage(notice: Notice, templates: Templates) {
           },
         ],
       };
-  const icon = { result: "💬", approval: "✋", question: "❓" }[
-    notice.category
-  ];
-  const { month, day, hour, minute } = Object.fromEntries(
-    clock.formatToParts(notice.occurredAt).map((p) => [p.type, p.value]),
-  );
+  const { icon, time } = noticeMeta(notice);
   const session = notice.session || "查看会话";
-  const time = `${month}-${day} ${hour}:${minute}（北京时间）`;
   const meta = [notice.project, time].filter(Boolean).join(" · ");
   return {
     text: `${icon} ${session} · ${title}\n${body.text}\n${meta}`
